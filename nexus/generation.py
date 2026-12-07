@@ -11,6 +11,7 @@ from nexus.core import Requirement
 
 MAX_FILES = 12
 MAX_FILE_CHARS = 24_000
+MAX_PATH_CHARS = 200
 MAX_PROJECT_CHARS = 60_000
 MAX_APPROVED_INPUT_CHARS = 80_000
 
@@ -46,7 +47,7 @@ def _check_text(text: str, *, allowed_controls: str = "") -> str:
 class GeneratedFile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    path: str = Field(min_length=1, max_length=200)
+    path: str = Field(min_length=1, max_length=MAX_PATH_CHARS)
     content: str = Field(max_length=MAX_FILE_CHARS)
     purpose: str = Field(min_length=1, max_length=500)
     requirement_ids: list[str] = Field(max_length=100)
@@ -99,14 +100,18 @@ class Generation(GenerationDraft):
 def _validate_tree(files: list[GeneratedFile]) -> None:
     if sum(len(file.content) for file in files) > MAX_PROJECT_CHARS:
         raise ValueError("Preview exceeds the project size limit.")
+    validate_tree_paths([file.path for file in files])
 
-    file_paths = {file.path.casefold() for file in files}
-    if len(file_paths) != len(files):
+
+def validate_tree_paths(paths: list[str]) -> None:
+    """Reject file and directory aliases in a collection of portable paths."""
+    file_paths = {path.casefold() for path in paths}
+    if len(file_paths) != len(paths):
         raise ValueError("Preview contains duplicate paths.")
 
     directories: dict[str, str] = {}
-    for file in files:
-        parts = file.path.split("/")
+    for path in paths:
+        parts = path.split("/")
         for length in range(1, len(parts)):
             directory = "/".join(parts[:length])
             key = directory.casefold()
