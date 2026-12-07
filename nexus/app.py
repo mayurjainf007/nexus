@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from nexus.core import MAX_DOCUMENT_CHARS, MAX_REQUIREMENTS, Requirement, analyze_requirements
 from nexus.generation import generate_project
+from nexus.projects import ProjectConflict, ProjectNotFound, ProjectStore, ProjectStoreError
 
 app = FastAPI(title="Nexus IDE")
 logger = logging.getLogger(__name__)
@@ -79,7 +80,24 @@ class Control(Command):
     action: Literal["pause", "resume", "stop"]
 
 
-COMMAND = TypeAdapter(Annotated[Analyze | Start | Control, Field(discriminator="action")])
+class ProjectCommand(Command):
+    action: Literal["list_projects", "close_project"]
+
+
+class CreateProject(Command):
+    action: Literal["create_project"]
+    title: Annotated[str, Field(min_length=1, max_length=80)]
+
+
+class OpenProject(Command):
+    action: Literal["open_project"]
+    project_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
+COMMAND = TypeAdapter(Annotated[
+    Analyze | Start | Control | ProjectCommand | CreateProject | OpenProject,
+    Field(discriminator="action"),
+])
 
 
 @dataclass(frozen=True)
@@ -89,10 +107,16 @@ class Analysis:
 
 
 class Workspace:
-    def __init__(self, socket: WebSocket, client: AsyncOpenAI | None, model: str):
+    def __init__(
+        self, socket: WebSocket, client: AsyncOpenAI | None, model: str,
+        store: ProjectStore | None = None,
+    ):
         self.socket = socket
         self.client = client
         self.model = model
+        self.store = store
+        self.project_id: str | None = None
+        self.project_revision: str | None = None
         self.analysis: Analysis | None = None
         self.operation: Operation | None = None
         self.task: asyncio.Task | None = None
@@ -109,12 +133,25 @@ class Workspace:
     async def error(self, code: str, message: str, **data):
         await self.send("error", code=code, message=message, **data)
 
-    async def receive(self):
+    async def project_error(self, exc: ProjectStoreError, **data):
+        if isinstance(exc, ProjectConflict):
+            await self.error("project_conflict", "The project changed. Reopen it before retrying.", **data)
+        elif isinstance(exc, ProjectNotFound):
+            await self.error("project_not_found", "This project is no longer available.", **data)
+        else:
+            # Store exceptions have fixed messages. Their chained OS/SQL errors may expose local data.
+            logger.warning("Nexus project storage failed (%s)", exc)
+            await self.error("project_unavailable", "Project storage is unavailable. Check the server log.", **data)
+
+    async def receive(self, storage_error: ProjectStoreError | None = None):
         await self.send(
             "ready",
             mode="provider" if self.client else "demo",
             document_limit=MAX_DOCUMENT_CHARS,
+            projects_enabled=self.store is not None,
         )
+        if storage_error is not None:
+            await self.project_error(storage_error)
         try:
             while True:
                 message = await self.socket.receive()
@@ -142,6 +179,9 @@ class Workspace:
         if self.operation is not None:
             await self.error("busy", "Finish or stop the active operation first.")
             return
+        if isinstance(command, (ProjectCommand, CreateProject, OpenProject)):
+            await self.select_project(command)
+            return
         if isinstance(command, Analyze):
             if not command.document.strip():
                 await self.error("invalid_message", "Enter requirements to analyze.")
@@ -163,10 +203,57 @@ class Workspace:
             await self.error("invalid_approval", "Select distinct requirements from the current analysis.")
             return
         approved = [requirement for requirement in snapshot.requirements if requirement.id in approved_ids]
+        approval_id = None
+        if self.project_id is not None:
+            try:
+                approval_id, history = self.store.record_approval(
+                    self.project_id, snapshot.revision, [item.id for item in approved],
+                )
+            except ProjectStoreError as exc:
+                await self.project_error(exc)
+                return
         self.operation = "generation"
         self.delivery.set()
         await self.status("generating", "generation", "Generating a project preview.")
-        self.task = asyncio.create_task(self.work("generation", approved, snapshot.revision))
+        if approval_id is not None:
+            await self.send("approval", revision=snapshot.revision, approval_id=approval_id, history=history)
+        self.task = asyncio.create_task(self.work("generation", approved, snapshot.revision, approval_id))
+
+    async def select_project(self, command: ProjectCommand | CreateProject | OpenProject):
+        if self.store is None:
+            await self.error("project_unavailable", "Configure project storage to use saved projects.")
+            return
+        try:
+            if command.action == "list_projects":
+                await self.send("projects", items=self.store.list_projects())
+                return
+            if command.action == "close_project":
+                project = {"project": None, "snapshot": None, "history": []}
+            elif isinstance(command, CreateProject):
+                title = command.title.strip()
+                if not title or not title.isprintable():
+                    await self.error("invalid_message", "Enter a printable project title.")
+                    return
+                project_id = self.store.create_project(title)
+                project = self.store.open_project(project_id)
+            else:
+                project = self.store.open_project(command.project_id)
+            snapshot = project["snapshot"]
+            analysis = None
+            if snapshot is not None:
+                analysis = Analysis(
+                    snapshot["revision"], tuple(Requirement.model_validate(item) for item in snapshot["items"]),
+                )
+        except ProjectStoreError as exc:
+            await self.project_error(exc)
+            return
+        except ValidationError:
+            await self.project_error(ProjectStoreError("Stored requirement format is invalid."))
+            return
+        self.project_id = project["project"]["id"] if project["project"] else None
+        self.project_revision = analysis.revision if analysis else None
+        self.analysis = analysis
+        await self.send("project", **project)
 
     async def control(self, action: str):
         operation = self.operation
@@ -190,6 +277,7 @@ class Workspace:
         operation: Operation,
         source: str | list[Requirement],
         revision: str | None = None,
+        approval_id: str | None = None,
     ):
         try:
             if isinstance(source, str):
@@ -220,6 +308,20 @@ class Workspace:
                 if not self.delivery.is_set():
                     continue
                 self.operation = None
+                try:
+                    if self.project_id is not None:
+                        if isinstance(source, str):
+                            payload["history"] = self.store.save_analysis(
+                                self.project_id, self.project_revision, snapshot.revision, source, payload["items"],
+                            )
+                            self.project_revision = snapshot.revision
+                        else:
+                            payload["history"] = self.store.record_preview(
+                                self.project_id, revision, approval_id, payload["result"],
+                            )
+                except ProjectStoreError as exc:
+                    await self.project_error(exc, operation=operation)
+                    return
                 if isinstance(source, str):
                     self.analysis = snapshot
                     await self.send("requirements", **payload)
@@ -240,8 +342,16 @@ async def stream(socket: WebSocket):
         AsyncOpenAI(api_key=key, timeout=45.0, max_retries=0) if key else nullcontext()
     ) as client:
         await socket.accept()
-        workspace = Workspace(socket, client, os.getenv("NEXUS_MODEL", "gpt-4.1-mini"))
+        store = None
+        storage_error = None
+        database = os.getenv("NEXUS_DB_PATH")
+        if database:
+            try:
+                store = ProjectStore(database)
+            except ProjectStoreError as exc:
+                storage_error = exc
+        workspace = Workspace(socket, client, os.getenv("NEXUS_MODEL", "gpt-4.1-mini"), store)
         try:
-            await workspace.receive()
+            await workspace.receive(storage_error)
         except WebSocketDisconnect:
             return
