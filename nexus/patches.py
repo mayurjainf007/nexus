@@ -175,6 +175,19 @@ def build_patch(
     return plan
 
 
+def verify_patch_id(
+    plan_id: str,
+    current_revision: str | None,
+    current_files: Mapping[str, str],
+    generation: Generation,
+) -> dict[str, str]:
+    """Rebuild a plan and return the prospective snapshot only if its ID matches."""
+    plan, updated = _prepare_patch(current_revision, current_files, generation)
+    if plan.id != plan_id:
+        raise PatchConflict("The reviewed patch or its exact base contents changed.")
+    return updated
+
+
 def verify_patch(
     plan: PatchPlan,
     current_revision: str | None,
