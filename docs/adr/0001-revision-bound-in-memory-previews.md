@@ -1,6 +1,6 @@
 # ADR 0001 — Revision-bound, in-memory previews
 
-Accepted for the first MVP increment.
+Accepted for the first MVP increment. [ADR 0002](0002-durable-local-projects.md) adds optional project persistence.
 
 ## Context
 
