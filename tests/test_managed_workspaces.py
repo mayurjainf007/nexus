@@ -200,5 +200,5 @@ def test_v1_migration_preserves_a_project_and_supports_its_saved_preview(tmp_pat
     workspace_revision, _ = migrated.apply_patch(project, revision, approval, None, plan.id)
     assert ProjectStore(str(path)).open_project(project)["workspace_revision"] == workspace_revision
     with closing(sqlite3.connect(path)) as database:
-        assert database.execute("PRAGMA user_version").fetchone() == (2,)
+        assert database.execute("PRAGMA user_version").fetchone() == (3,)
         assert database.execute("PRAGMA foreign_key_check").fetchall() == []
