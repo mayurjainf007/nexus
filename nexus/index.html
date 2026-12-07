@@ -106,7 +106,7 @@
       padding: 0.625rem 0.5rem;
       font-size: 0.875rem;
     }
-    .project-note, .history { margin-top: 0.75rem; }
+    .project-note, .history { margin-top: 0.75rem; overflow-wrap: anywhere; }
     .project-warning { margin-block: 0.625rem; color: #9a302b; font-size: 0.875rem; }
     .history ol { margin: 0.375rem 0 0; padding-left: 1.375rem; }
     .history li + li { margin-top: 0.25rem; }
@@ -171,7 +171,8 @@
     .provenance, .backlinks { margin: 0.5rem 0 0 1.45rem; font-size: 0.8125rem; color: var(--muted); }
     summary { cursor: pointer; }
     blockquote { margin: 0.5rem 0; padding-left: 0.75rem; border-left: 2px solid var(--line); white-space: pre-wrap; }
-    .preview { grid-column: 1 / -1; }
+    .preview, .patch { grid-column: 1 / -1; }
+    .preview-heading-actions { display: flex; gap: 0.625rem; align-items: center; flex-wrap: wrap; }
     .preview-meta { padding: 0.875rem 1.125rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
     .preview-meta p + p { margin-top: 0.5rem; }
     .preview-content { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); }
@@ -197,7 +198,7 @@
     .file-meta { padding: 0.875rem 1rem; overflow-wrap: anywhere; }
     .file-path { font: 700 0.875rem/1.5 var(--mono); }
     .file-purpose { margin-top: 0.25rem; }
-    .preview pre {
+    .preview pre, .patch pre {
       min-height: 12rem;
       max-height: 28rem;
       margin: 0;
@@ -208,6 +209,16 @@
       color: #e2efe2;
       font: 0.875rem/1.6 var(--mono);
     }
+    .patch-description {
+      padding: 0.875rem 1.125rem;
+      overflow-wrap: anywhere;
+    }
+    .patch-description p + p { margin-top: 0.375rem; }
+    .patch-files { margin: 0.5rem 0 0; padding-left: 1.125rem; }
+    .patch-files li + li { margin-top: 0.375rem; }
+    .patch pre { border-radius: 0; }
+    .patch-actions { justify-content: flex-end; }
+    .patch-outcome { flex: 1 1 14rem; overflow-wrap: anywhere; }
     .trace-link {
       margin: 0.375rem 0.375rem 0 0;
       padding: 0.25rem 0.5rem;
@@ -258,6 +269,7 @@
         </form>
       </div>
       <p class="project-note meta">Project documents, approvals, and previews are stored on this machine. Analyze saves the source, and Generate preview records your approvals.</p>
+      <p id="workspace-revision" class="project-note meta" hidden></p>
       <details id="history" class="history meta" hidden>
         <summary>Recent history</summary>
         <ol id="history-items"></ol>
@@ -306,7 +318,10 @@
       <section class="panel preview" aria-labelledby="preview-heading">
         <div class="panel-header">
           <h2 id="preview-heading">File preview</h2>
-          <span id="preview-mode" class="meta">Unverified source</span>
+          <div class="preview-heading-actions">
+            <span id="preview-mode" class="meta">Unverified source</span>
+            <button id="review-patch" type="button" aria-controls="patch-review" aria-expanded="false" hidden>Review patch</button>
+          </div>
         </div>
         <p id="preview-placeholder" class="placeholder">Approve one or more requirements to request a preview.</p>
         <div id="preview-meta" class="preview-meta" hidden>
@@ -323,6 +338,23 @@
             </div>
             <pre tabindex="0" aria-label="Selected file source"><code id="file-code"></code></pre>
           </div>
+        </div>
+      </section>
+      <section id="patch-review" class="panel patch" aria-labelledby="patch-heading" hidden>
+        <div class="panel-header">
+          <h2 id="patch-heading" tabindex="-1">Patch review</h2>
+          <span id="patch-mode" class="meta"></span>
+        </div>
+        <div class="patch-description">
+          <p id="patch-base" class="meta"></p>
+          <p id="patch-base-digest" class="meta"></p>
+          <ul id="patch-files" class="patch-files" aria-label="Changed files"></ul>
+        </div>
+        <pre tabindex="0" aria-label="Unified diff"><code id="patch-diff"></code></pre>
+        <div class="panel-footer patch-actions">
+          <p id="patch-outcome" class="patch-outcome meta">Applying saves this patch as a new managed workspace revision.</p>
+          <button id="download-patch" type="button">Download .patch</button>
+          <button id="apply-patch" class="primary" type="button">Apply to project</button>
         </div>
       </section>
     </div>
@@ -344,6 +376,7 @@
       analysis_saved: 'Analysis saved',
       approval_recorded: 'Approvals recorded',
       preview_recorded: 'Preview saved',
+      patch_applied: 'Patch applied',
     };
     let ready = false;
     let maxCharacters = 50000;
@@ -359,6 +392,11 @@
     let reopenRequired = false;
     let savedDocument = '';
     let savedApprovals = new Set();
+    let savedApprovalId = null;
+    let workspaceRevision = null;
+    let patchRequest = null;
+    let reviewedPatch = null;
+    let patchApplied = false;
     const connection = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(connection + '//' + location.host + '/stream');
 
@@ -375,10 +413,14 @@
       return editor.value !== savedDocument || changedApprovals;
     }
 
+    function canReviewPatch() {
+      return Boolean(currentProject && generation && revision && savedApprovalId && !hasDraft() && !reopenRequired);
+    }
+
     function updateProjectControls() {
       if (!projectsEnabled) return;
-      const available = ready && !operation && !projectRequest;
-      const switching = projectRequest && projectRequest !== 'list_projects';
+      const available = ready && !operation && !projectRequest && !patchRequest;
+      const editingLocked = (projectRequest && projectRequest !== 'list_projects') || patchRequest?.action === 'apply_patch';
       const selected = projectChoice.value === currentProject?.id;
       const state = currentProject ? 'Project: ' + currentProject.title : 'Temporary workspace';
       byId('project-current').textContent = state + (
@@ -393,12 +435,14 @@
       byId('create-project').disabled = !available || !projectTitle.value.trim();
       projectChoice.disabled = !available || !projects.size;
       projectTitle.disabled = !available;
-      editor.readOnly = Boolean(switching);
-      byId('open-file').disabled = Boolean(switching);
+      editor.readOnly = Boolean(editingLocked);
+      byId('open-file').disabled = Boolean(editingLocked);
+      byId('workspace-revision').hidden = !workspaceRevision;
+      byId('workspace-revision').textContent = workspaceRevision ? 'Managed workspace revision ' + workspaceRevision : '';
     }
 
     function updateControls() {
-      const idle = ready && !operation && !projectRequest && !reopenRequired;
+      const idle = ready && !operation && !projectRequest && !patchRequest && !reopenRequired;
       const allApproved = candidates.size > 0 && approvals.size === candidates.size;
       byId('character-count').textContent =
         documentLength.toLocaleString() + ' / ' + maxCharacters.toLocaleString() + ' characters';
@@ -411,6 +455,12 @@
       byId('stop').disabled = !ready || !operation || operation.stopping;
       byId('pause').disabled = !ready || operation?.kind !== 'generation' || operation.paused || operation.stopping;
       byId('resume').disabled = !ready || operation?.kind !== 'generation' || !operation.paused || operation.stopping;
+      const eligiblePatch = canReviewPatch();
+      byId('review-patch').hidden = !eligiblePatch;
+      byId('review-patch').disabled = !idle;
+      byId('review-patch').setAttribute('aria-expanded', String(Boolean(reviewedPatch)));
+      byId('apply-patch').disabled = !idle || !eligiblePatch || !reviewedPatch || patchApplied;
+      byId('download-patch').disabled = !reviewedPatch;
       for (const candidate of candidates.values()) {
         candidate.checkbox.disabled = !idle;
         candidate.checkbox.checked = approvals.has(candidate.checkbox.value);
@@ -418,8 +468,17 @@
       updateProjectControls();
     }
 
+    function clearPatch() {
+      reviewedPatch = null;
+      patchApplied = false;
+      byId('patch-review').hidden = true;
+      byId('patch-files').replaceChildren();
+      byId('patch-diff').textContent = '';
+    }
+
     function clearPreview() {
       generation = null;
+      clearPatch();
       byId('preview-mode').textContent = 'Unverified source';
       byId('preview-placeholder').hidden = false;
       byId('preview-meta').hidden = true;
@@ -449,7 +508,7 @@
       clearAnalysis('Analyze this version of the document to review its requirements.');
       if (documentLength > maxCharacters) {
         updateStatus('The document exceeds the character limit.', true);
-      } else if (operation) {
+      } else if (operation || patchRequest) {
         updateStatus('The source changed. The current operation’s result will be discarded.');
       } else if (ready) {
         updateStatus('Source updated.');
@@ -478,6 +537,7 @@
     function disconnected() {
       ready = false;
       projectRequest = null;
+      patchRequest = null;
       byId('mode').textContent = 'Disconnected';
       if (operation?.kind === 'analysis' && operation.version === documentVersion) {
         clearAnalysis('Analysis was interrupted.');
@@ -519,6 +579,7 @@
       if (projectRequest === 'create_project') projectTitle.value = '';
       projectRequest = null;
       currentProject = message.project;
+      workspaceRevision = message.workspace_revision ?? null;
       reopenRequired = false;
       documentVersion++;
       clearAnalysis('Analyze a document to review the candidates and their source quotes.');
@@ -527,6 +588,7 @@
       documentLength = [...editor.value].length;
       savedDocument = editor.value;
       savedApprovals = new Set(snapshot?.approved_ids ?? []);
+      savedApprovalId = snapshot?.approval_id ?? null;
       if (snapshot) {
         revision = snapshot.revision;
         for (const id of savedApprovals) approvals.add(id);
@@ -641,6 +703,26 @@
       showFile(0);
     }
 
+    function renderPatch(plan) {
+      reviewedPatch = plan;
+      patchApplied = false;
+      byId('patch-mode').textContent = plan.mode === 'demo' ? 'Demo · unverified patch' : 'Provider · unverified patch';
+      byId('patch-base').textContent = plan.base_revision
+        ? 'Base revision ' + plan.base_revision : 'Base revision · Empty workspace';
+      byId('patch-base-digest').textContent = 'Base SHA-256 ' + plan.base_digest;
+      byId('patch-files').replaceChildren(...plan.files.map(file => {
+        const row = document.createElement('li');
+        const action = file.operation === 'create' ? 'Create ' : 'Replace ';
+        row.append(document.createTextNode(action), textNode('code', file.path));
+        if (file.requirement_ids.length) row.append(textNode('div', file.requirement_ids.join(', '), 'meta'));
+        return row;
+      }));
+      byId('patch-diff').textContent = plan.diff;
+      byId('patch-outcome').textContent = 'Applying saves this patch as a new managed workspace revision.';
+      byId('patch-review').hidden = false;
+      byId('patch-heading').focus();
+    }
+
     socket.onmessage = event => {
       let message;
       try {
@@ -672,6 +754,7 @@
         if (currentProject) {
           savedDocument = operation.document;
           savedApprovals.clear();
+          savedApprovalId = null;
           if (message.history) renderHistory(message.history);
         }
         operation = null;
@@ -691,6 +774,7 @@
         }
       } else if (message.type === 'approval' && operation?.kind === 'generation' && currentProject) {
         savedApprovals = new Set(operation.approvedIds);
+        savedApprovalId = message.approval_id;
         if (message.history) renderHistory(message.history);
       } else if (message.type === 'generation' && operation?.kind === 'generation') {
         const stopped = operation.stopping;
@@ -706,6 +790,23 @@
         } else {
           updateStatus('Source updated. Analyze the current document to continue.');
         }
+      } else if (message.type === 'patch' && patchRequest?.action === 'review_patch') {
+        const isCurrent = patchRequest.version === documentVersion &&
+          message.revision === revision && message.approval_id === savedApprovalId && canReviewPatch();
+        patchRequest = null;
+        if (isCurrent) {
+          renderPatch(message.plan);
+          updateStatus('Patch ready for review.');
+        } else {
+          updateStatus('The source changed. Generate a new preview to review a patch.');
+        }
+      } else if (message.type === 'patch_applied' && patchRequest?.action === 'apply_patch') {
+        patchRequest = null;
+        patchApplied = true;
+        workspaceRevision = message.workspace_revision;
+        renderHistory(message.history);
+        byId('patch-outcome').textContent = 'Saved as workspace revision ' + workspaceRevision + '.';
+        updateStatus('Patch applied to the managed workspace.');
       } else if (message.type === 'status' && operation && operation.kind === message.operation) {
         if (message.state === 'stopped') {
           if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis stopped.');
@@ -722,15 +823,19 @@
           !projectRequest || projectRequest === 'open_project' && projectChoice.value === currentProject.id
         )) {
           reopenRequired = true;
+          clearPatch();
           if (projects.has(currentProject.id)) projectChoice.value = currentProject.id;
         }
         projectRequest = null;
+        const stalePatch = patchRequest && patchRequest.version !== documentVersion;
+        if (patchRequest) clearPatch();
+        patchRequest = null;
         const terminal = operation && (operation.kind === message.operation || !operation.acknowledged || projectError);
         if (terminal) {
           if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis failed. Try again.');
           operation = null;
         }
-        if (terminal && !currentDocument) {
+        if ((terminal && !currentDocument) || (stalePatch && !projectError)) {
           updateStatus('Source updated. Analyze the current document to continue.');
         } else {
           updateStatus(message.message, true);
@@ -752,6 +857,38 @@
       event.preventDefault();
       const title = projectTitle.value.trim();
       if (title && !byId('create-project').disabled) requestProject('create_project', { title });
+    });
+
+    byId('review-patch').addEventListener('click', () => {
+      if (!canReviewPatch() || patchRequest) return;
+      if (!send({ action: 'review_patch', revision, approval_id: savedApprovalId })) return;
+      clearPatch();
+      patchRequest = { action: 'review_patch', version: documentVersion };
+      updateStatus('Preparing patch review…');
+      updateControls();
+    });
+    byId('apply-patch').addEventListener('click', () => {
+      if (!canReviewPatch() || !reviewedPatch || patchApplied || patchRequest) return;
+      if (!send({
+        action: 'apply_patch',
+        revision,
+        approval_id: savedApprovalId,
+        plan_id: reviewedPatch.id,
+        base_revision: reviewedPatch.base_revision,
+      })) return;
+      patchRequest = { action: 'apply_patch', version: documentVersion };
+      fileSelection++;
+      updateStatus('Saving the reviewed patch…');
+      updateControls();
+    });
+    byId('download-patch').addEventListener('click', () => {
+      if (!reviewedPatch) return;
+      const download = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([reviewedPatch.diff], { type: 'text/plain;charset=utf-8' }));
+      download.href = url;
+      download.download = 'nexus-review.patch';
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
     editor.addEventListener('input', sourceEdited);

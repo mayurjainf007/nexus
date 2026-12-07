@@ -25,11 +25,20 @@ Deliver vertical increments through the browser and server. Each pull request sh
 | M2a.5 | Open the same project in two tabs. After one commits a new revision, the stale tab receives a conflict on a conflicting write and can reopen to continue. An in-flight generation cannot publish after the approved state has been superseded. |
 | M2a.6 | Keep stored data private to the local operator and version records in SQLite. A failed transaction leaves its record and associated audit event uncommitted. |
 
+## M2b — Reviewed plans and patches
+
+| Acceptance | Condition |
+| --- | --- |
+| M2b.1 | Review a saved preview as create or replace operations and download its diff. Review and download leave the managed file revision unchanged. Verify the exported diff against a matching Git fixture. |
+| M2b.2 | Apply the exact plan served for review on the current connection. Record the new file snapshot and activity event together, linked to the analysis and approval that produced the preview. Confirm the applied state on reopen. |
+| M2b.3 | Change the analysis, approval, or managed base after review. Reject a stale apply and keep the project file history consistent. Recover by reopening the project and reviewing a fresh plan. |
+| M2b.4 | Reject conflicting paths, unsupported content, oversized output, and no-op plans. Keep patch application within the project database. |
+| M2b.5 | Open a version 1 database with saved project history. Upgrade it to version 2 and restore existing records with an empty managed file base. |
+
 ## Subsequent increments
 
 | Milestone | Depends on | Deliverable | Acceptance gate |
 | --- | --- | --- | --- |
-| M2b — Reviewed plans and patches | M2a | Structured file operations, a reviewable Git patch, and an expected revision for a managed base | The operator reviews the exact plan before applying it. The managed base advances atomically to the reviewed result. A stale base or apply failure leaves the managed base and unrelated work intact. |
 | M3 — Continuous generation and steering | M2b | Run events, per-requirement generation, editable plans, dependency-aware cancellation and regeneration, and bounded speculative generation | Editing one requirement cancels work invalidated by reachable dependencies while eligible artifacts remain reusable. Approving a valid speculative result avoids duplicate work. Stale, canceled, and unapproved speculative output cannot publish to the active project. |
 | M4 — Independent continuous validation | M2b, then M3 for incremental validation | Separate evaluator, isolated workers, repeatable acceptance suites, and linked evidence | A seeded regression fails an independently authored acceptance check. The record names the exact input revision, artifact, evaluator, and outcome. Isolation checks demonstrate confinement and quota enforcement before enabling generated-code execution. |
 | M5 — Architecture branches and engineering history | M2b, M4 | Alternative design branches, architectural decision records, and comparison with validation evidence | Evaluate two branches against the same approved snapshot. Review their differences and recorded tradeoffs before selecting an outcome. Preserve an auditable history after selection. |
