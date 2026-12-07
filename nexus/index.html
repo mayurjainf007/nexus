@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus | Requirements workbench</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #172820;
+      background: #f3f5f0;
+      --ink: #172820;
+      --muted: #4e6357;
+      --line: #d6dfd6;
+      --accent: #175840;
+      --accent-hover: #104330;
+      --surface: #fcfdfa;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    button, textarea, input { font: inherit; }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 0.625rem 0.875rem;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.875rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #eaf1e9; }
+    button:disabled { cursor: default; opacity: 0.5; }
+    button:focus-visible, textarea:focus-visible, input:focus-visible {
+      outline: 2px solid #2d835e;
+      outline-offset: 3px;
+    }
+    [hidden] { display: none !important; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(2rem, 4vw, 3.4rem); letter-spacing: -0.055em; line-height: 1.08; }
+    h2 { font-size: 1.125rem; letter-spacing: -0.02em; }
+    .topbar {
+      background: #172820;
+      color: #f3f8f1;
+      border-bottom: 1px solid #344b3f;
+    }
+    .topbar-inner, main { width: min(100% - 3rem, 78rem); margin-inline: auto; }
+    .topbar-inner {
+      min-height: 4rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .brand { display: flex; align-items: center; gap: 0.625rem; font-weight: 750; letter-spacing: 0.16em; }
+    .brand-mark {
+      width: 1.125rem;
+      aspect-ratio: 1;
+      border: 2px solid #b4e3c3;
+      border-radius: 3px;
+      transform: rotate(45deg);
+    }
+    .mode {
+      padding: 0.3rem 0.625rem;
+      border: 1px solid #638474;
+      border-radius: 100px;
+      font-size: 0.75rem;
+    }
+    main { padding: 2.75rem 0 3.5rem; }
+    .lede { color: var(--muted); margin-top: 0.75rem; max-width: 60ch; line-height: 1.55; }
+    .privacy {
+      margin-top: 1.25rem;
+      padding: 0.75rem 0.875rem;
+      border: 1px solid #dbc68d;
+      border-radius: 6px;
+      background: #fff8e6;
+      color: #594509;
+      font-size: 0.875rem;
+    }
+    .operation {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.625rem;
+      min-height: 3rem;
+      margin: 1.125rem 0 1rem;
+    }
+    .operation p { flex: 1; min-width: 14rem; color: var(--muted); font-size: 0.875rem; }
+    .operation p[data-error="true"] { color: #9a302b; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .workbench { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1rem; }
+    .panel { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      align-items: baseline;
+      padding: 1rem 1.125rem;
+      border-bottom: 1px solid var(--line);
+    }
+    .meta { color: var(--muted); font-size: 0.8125rem; }
+    .editor { display: flex; flex-direction: column; }
+    .editor-body { display: flex; flex: 1; flex-direction: column; gap: 0.75rem; padding: 1rem 1.125rem; }
+    textarea {
+      width: 100%;
+      min-height: 14rem;
+      flex: 1;
+      padding: 0.875rem;
+      resize: vertical;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--ink);
+      background: #f7f9f5;
+      font: 0.875rem/1.6 var(--mono);
+    }
+    textarea::placeholder { color: var(--muted); }
+    .panel-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      padding: 0.875rem 1.125rem;
+      border-top: 1px solid var(--line);
+    }
+    .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .review { display: flex; flex-direction: column; }
+    .review-body { flex: 1; min-height: 16.5rem; }
+    .placeholder { padding: 1rem 1.125rem; color: var(--muted); line-height: 1.5; font-size: 0.875rem; }
+    .requirements { margin: 0; padding: 0; list-style: none; max-height: 27rem; overflow-y: auto; }
+    .requirement { padding: 0.875rem 1.125rem; overflow-wrap: anywhere; }
+    .requirement + .requirement { border-top: 1px solid var(--line); }
+    .requirement-label { display: flex; gap: 0.625rem; align-items: flex-start; cursor: pointer; line-height: 1.45; }
+    .requirement-label input { flex: 0 0 auto; margin: 0.25rem 0 0; accent-color: var(--accent); }
+    .requirement-id { display: block; color: var(--muted); font: 0.75rem/1.45 var(--mono); margin-bottom: 0.25rem; }
+    .provenance, .backlinks { margin: 0.5rem 0 0 1.45rem; font-size: 0.8125rem; color: var(--muted); }
+    summary { cursor: pointer; }
+    blockquote { margin: 0.5rem 0; padding-left: 0.75rem; border-left: 2px solid var(--line); white-space: pre-wrap; }
+    .preview { grid-column: 1 / -1; }
+    .preview-meta { padding: 0.875rem 1.125rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+    .preview-meta p + p { margin-top: 0.5rem; }
+    .preview-content { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); }
+    .file-list {
+      list-style: none;
+      margin: 0;
+      padding: 0.625rem;
+      border-right: 1px solid var(--line);
+      background: #f5f8f3;
+      border-bottom-left-radius: 9px;
+    }
+    .file-list button {
+      display: block;
+      width: 100%;
+      background: transparent;
+      border-color: transparent;
+      text-align: left;
+      overflow-wrap: anywhere;
+      font: 0.8125rem/1.5 var(--mono);
+    }
+    .file-list button[aria-pressed="true"] { background: #e1ede1; border-color: #c4d8c6; color: #103e2c; font-weight: 700; }
+    .file-details { min-width: 0; }
+    .file-meta { padding: 0.875rem 1rem; overflow-wrap: anywhere; }
+    .file-path { font: 700 0.875rem/1.5 var(--mono); }
+    .file-purpose { margin-top: 0.25rem; }
+    .preview pre {
+      min-height: 12rem;
+      max-height: 28rem;
+      margin: 0;
+      padding: 1rem;
+      overflow: auto;
+      border-bottom-right-radius: 9px;
+      background: #192c23;
+      color: #e2efe2;
+      font: 0.875rem/1.6 var(--mono);
+    }
+    .trace-link {
+      margin: 0.375rem 0.375rem 0 0;
+      padding: 0.25rem 0.5rem;
+      overflow-wrap: anywhere;
+      color: var(--accent);
+      font: 0.75rem/1.4 var(--mono);
+      text-align: left;
+    }
+    @media (max-width: 750px) {
+      .topbar-inner, main { width: min(100% - 1.5rem, 78rem); }
+      main { padding-top: 1.625rem; }
+      .workbench, .preview-content { grid-template-columns: minmax(0, 1fr); }
+      .review-body { min-height: 0; }
+      .file-list { border-right: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+      .preview pre { border-bottom-left-radius: 9px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>NEXUS</div>
+      <span id="mode" class="mode">Connecting</span>
+    </div>
+  </header>
+  <main>
+    <h1>Requirements workbench</h1>
+    <p class="lede">Review requirements against the source document, then generate a file preview from the requirements you approve.</p>
+    <p id="privacy" class="privacy" hidden>Provider mode sends the document and approved requirements to the configured OpenAI model. Use documents you can share with the provider.</p>
+    <div class="operation">
+      <p id="status" role="status" aria-atomic="true">Connecting to the workspace…</p>
+      <div class="actions" role="group" aria-label="Operation controls">
+        <button id="pause" type="button" disabled>Pause delivery</button>
+        <button id="resume" type="button" disabled>Resume delivery</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </div>
+    </div>
+    <div class="workbench">
+      <section class="panel editor" aria-labelledby="document-heading">
+        <div class="panel-header">
+          <h2 id="document-heading">Source document</h2>
+          <span class="meta">Text or Markdown</span>
+        </div>
+        <div class="editor-body">
+          <textarea id="document" aria-labelledby="document-heading" aria-describedby="character-count" placeholder="Paste your requirements or open a document…" spellcheck="false"></textarea>
+          <span id="character-count" class="meta"></span>
+        </div>
+        <div class="panel-footer">
+          <input id="file-input" type="file" accept=".txt,.md,text/plain,text/markdown" hidden>
+          <button id="open-file" type="button">Open file</button>
+          <button id="analyze" class="primary" type="button" disabled>Analyze document</button>
+        </div>
+      </section>
+
+      <section class="panel review" aria-labelledby="review-heading">
+        <div class="panel-header">
+          <h2 id="review-heading">Requirement candidates</h2>
+          <span id="requirement-count" class="meta"></span>
+        </div>
+        <div class="review-body">
+          <p id="requirements-placeholder" class="placeholder">Analyze a document to review the candidates and their source quotes.</p>
+          <ul id="requirements" class="requirements"></ul>
+        </div>
+        <div class="panel-footer">
+          <button id="select-all" type="button" disabled>Approve all</button>
+          <button id="generate" class="primary" type="button" disabled>Generate preview</button>
+        </div>
+      </section>
+
+      <section class="panel preview" aria-labelledby="preview-heading">
+        <div class="panel-header">
+          <h2 id="preview-heading">File preview</h2>
+          <span id="preview-mode" class="meta">Unverified source</span>
+        </div>
+        <p id="preview-placeholder" class="placeholder">Approve one or more requirements to request a preview.</p>
+        <div id="preview-meta" class="preview-meta" hidden>
+          <p id="preview-summary"></p>
+          <p id="preview-coverage" class="meta"></p>
+        </div>
+        <div id="preview-content" class="preview-content" hidden>
+          <ul id="file-list" class="file-list" aria-label="Generated files"></ul>
+          <div class="file-details">
+            <div class="file-meta">
+              <p id="file-path" class="file-path"></p>
+              <p id="file-purpose" class="file-purpose meta"></p>
+              <div id="file-requirements" aria-label="Requirements cited by this file"></div>
+            </div>
+            <pre tabindex="0" aria-label="Selected file source"><code id="file-code"></code></pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const byId = id => document.getElementById(id);
+    const editor = byId('document');
+    const fileInput = byId('file-input');
+    const status = byId('status');
+    const candidateList = byId('requirements');
+    const fileList = byId('file-list');
+    const approvals = new Set();
+    const candidates = new Map();
+    let ready = false;
+    let maxCharacters = 50000;
+    let documentLength = [...editor.value].length;
+    let documentVersion = 0;
+    let fileSelection = 0;
+    let revision = null;
+    let operation = null;
+    let generation = null;
+    const connection = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(connection + '//' + location.host + '/stream');
+
+    function updateStatus(message, error = false) {
+      status.textContent = message;
+      status.dataset.error = String(error);
+    }
+
+    function updateControls() {
+      const idle = ready && !operation;
+      const allApproved = candidates.size > 0 && approvals.size === candidates.size;
+      byId('character-count').textContent =
+        documentLength.toLocaleString() + ' / ' + maxCharacters.toLocaleString() + ' characters';
+      byId('requirement-count').textContent = candidates.size
+        ? approvals.size + ' of ' + candidates.size + ' approved' : '';
+      byId('analyze').disabled = !idle || !editor.value.trim() || documentLength > maxCharacters;
+      byId('generate').disabled = !idle || !revision || !approvals.size;
+      byId('select-all').disabled = !idle || !candidates.size;
+      byId('select-all').textContent = allApproved ? 'Clear approvals' : 'Approve all';
+      byId('stop').disabled = !ready || !operation || operation.stopping;
+      byId('pause').disabled = !ready || operation?.kind !== 'generation' || operation.paused || operation.stopping;
+      byId('resume').disabled = !ready || operation?.kind !== 'generation' || !operation.paused || operation.stopping;
+      for (const candidate of candidates.values()) {
+        candidate.checkbox.disabled = !idle;
+        candidate.checkbox.checked = approvals.has(candidate.checkbox.value);
+      }
+    }
+
+    function clearPreview() {
+      generation = null;
+      byId('preview-mode').textContent = 'Unverified source';
+      byId('preview-placeholder').hidden = false;
+      byId('preview-meta').hidden = true;
+      byId('preview-content').hidden = true;
+      fileList.replaceChildren();
+      byId('file-code').textContent = '';
+      for (const candidate of candidates.values()) {
+        candidate.backlinks.replaceChildren();
+        candidate.backlinks.hidden = true;
+      }
+    }
+
+    function clearAnalysis(message) {
+      revision = null;
+      approvals.clear();
+      candidates.clear();
+      candidateList.replaceChildren();
+      const placeholder = byId('requirements-placeholder');
+      placeholder.textContent = message;
+      placeholder.hidden = false;
+      clearPreview();
+    }
+
+    function sourceEdited() {
+      documentVersion++;
+      documentLength = [...editor.value].length;
+      clearAnalysis('Analyze this version of the document to review its requirements.');
+      if (documentLength > maxCharacters) {
+        updateStatus('The document exceeds the character limit.', true);
+      } else if (operation) {
+        updateStatus('The source changed. The current operation’s result will be discarded.');
+      } else if (ready) {
+        updateStatus('Source updated.');
+      }
+      updateControls();
+    }
+
+    function send(payload) {
+      if (!ready || socket.readyState !== WebSocket.OPEN) {
+        disconnected();
+        return false;
+      }
+      socket.send(JSON.stringify(payload));
+      return true;
+    }
+
+    function disconnected() {
+      ready = false;
+      byId('mode').textContent = 'Disconnected';
+      if (operation?.kind === 'analysis' && operation.version === documentVersion) {
+        clearAnalysis('Analysis was interrupted.');
+      }
+      operation = null;
+      updateStatus('Connection closed. Reload the page to reconnect.', true);
+      updateControls();
+    }
+
+    function textNode(tag, value, className) {
+      const element = document.createElement(tag);
+      element.textContent = value;
+      if (className) element.className = className;
+      return element;
+    }
+
+    function traceButton(label, activate) {
+      const button = textNode('button', label, 'trace-link');
+      button.type = 'button';
+      button.addEventListener('click', activate);
+      return button;
+    }
+
+    function renderCandidates(items) {
+      const placeholder = byId('requirements-placeholder');
+      placeholder.hidden = items.length > 0;
+      placeholder.textContent = 'No requirement candidates were found. Add specific behavior or constraints and analyze again.';
+      for (const item of items) {
+        const row = document.createElement('li');
+        row.className = 'requirement';
+        const label = document.createElement('label');
+        label.className = 'requirement-label';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = item.id;
+        const description = document.createElement('span');
+        description.append(textNode('span', item.id + ' · ' + item.kind, 'requirement-id'), document.createTextNode(item.text));
+        label.append(checkbox, description);
+
+        const sources = document.createElement('details');
+        sources.className = 'provenance';
+        sources.append(textNode('summary', item.sources.length === 1 ? 'Source quote' : 'Source quotes (' + item.sources.length + ')'));
+        for (const source of item.sources) {
+          const quote = document.createElement('blockquote');
+          const location = source.start_line === source.end_line
+            ? 'Line ' + source.start_line : 'Lines ' + source.start_line + '–' + source.end_line;
+          quote.append(textNode('strong', location), document.createTextNode('\n' + source.quote));
+          sources.append(quote);
+        }
+        const backlinks = document.createElement('div');
+        backlinks.className = 'backlinks';
+        backlinks.hidden = true;
+        row.append(label, sources, backlinks);
+        candidateList.append(row);
+        candidates.set(item.id, { checkbox, backlinks });
+
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) approvals.add(item.id);
+          else approvals.delete(item.id);
+          if (generation) {
+            clearPreview();
+            updateStatus('Approvals changed. Generate a preview for the current selection.');
+          }
+          updateControls();
+        });
+      }
+    }
+
+    function showFile(index, focus = false) {
+      const file = generation.files[index];
+      byId('file-path').textContent = file.path;
+      byId('file-purpose').textContent = file.purpose;
+      byId('file-code').textContent = file.content;
+      const links = byId('file-requirements');
+      links.replaceChildren();
+      if (!file.requirement_ids.length) {
+        links.append(textNode('p', 'This file cites no approved requirements.', 'meta'));
+      }
+      for (const id of file.requirement_ids) {
+        links.append(traceButton(id, () => {
+          const checkbox = candidates.get(id).checkbox;
+          checkbox.scrollIntoView({ block: 'nearest' });
+          checkbox.focus({ preventScroll: true });
+        }));
+      }
+      for (const [position, row] of Array.from(fileList.children).entries()) {
+        row.firstElementChild.setAttribute('aria-pressed', String(position === index));
+        if (focus && position === index) row.firstElementChild.focus();
+      }
+    }
+
+    function renderGeneration(result) {
+      generation = result;
+      byId('preview-mode').textContent = result.mode === 'demo' ? 'Demo · unverified source' : 'Provider · unverified source';
+      byId('preview-summary').textContent = result.summary;
+      const uncovered = result.uncovered_requirement_ids;
+      byId('preview-coverage').textContent = uncovered.length
+        ? 'No file cites ' + uncovered.join(', ') + '.'
+        : 'The files cite all approved requirements.';
+      byId('preview-placeholder').hidden = true;
+      byId('preview-meta').hidden = false;
+      byId('preview-content').hidden = false;
+      for (const [index, file] of result.files.entries()) {
+        const row = document.createElement('li');
+        const button = textNode('button', file.path);
+        button.type = 'button';
+        button.addEventListener('click', () => showFile(index));
+        row.append(button);
+        fileList.append(row);
+        for (const id of file.requirement_ids) {
+          const backlinks = candidates.get(id).backlinks;
+          backlinks.hidden = false;
+          backlinks.append(traceButton(file.path, () => showFile(index, true)));
+        }
+      }
+      showFile(0);
+    }
+
+    socket.onmessage = event => {
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        socket.close();
+        disconnected();
+        return;
+      }
+      const currentDocument = operation?.version === documentVersion;
+      if (message.type === 'ready') {
+        ready = true;
+        maxCharacters = message.document_limit;
+        byId('mode').textContent = message.mode === 'provider' ? 'Provider connected' : 'Local demo';
+        byId('privacy').hidden = message.mode !== 'provider';
+        updateStatus('Workspace ready.');
+      } else if (message.type === 'requirements' && operation?.kind === 'analysis') {
+        const stopped = operation.stopping;
+        operation = null;
+        if (stopped) {
+          if (currentDocument) clearAnalysis('Analysis result discarded.');
+          updateStatus('Analysis result discarded.');
+        } else if (currentDocument) {
+          revision = message.revision;
+          renderCandidates(message.items);
+          updateStatus(message.items.length
+            ? 'Analysis complete. Review and approve candidates.'
+            : 'Analysis complete. No candidates found.');
+        } else {
+          updateStatus('Source updated. Analyze the current document to continue.');
+        }
+      } else if (message.type === 'generation' && operation?.kind === 'generation') {
+        const stopped = operation.stopping;
+        operation = null;
+        if (stopped) {
+          updateStatus('Preview discarded.');
+        } else if (currentDocument && message.revision === revision) {
+          renderGeneration(message.result);
+          updateStatus('Preview ready for review.');
+        } else {
+          updateStatus('Source updated. Analyze the current document to continue.');
+        }
+      } else if (message.type === 'status' && operation && operation.kind === message.operation) {
+        if (message.state === 'stopped') {
+          if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis stopped.');
+          operation = null;
+          updateStatus(message.message);
+        } else {
+          operation.acknowledged = true;
+          operation.paused = message.state === 'paused';
+          if (currentDocument && !operation.stopping) updateStatus(message.message);
+        }
+      } else if (message.type === 'error') {
+        const terminal = operation && (operation.kind === message.operation || !operation.acknowledged);
+        if (terminal) {
+          if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis failed. Try again.');
+          operation = null;
+        }
+        if (terminal && !currentDocument) {
+          updateStatus('Source updated. Analyze the current document to continue.');
+        } else {
+          updateStatus(message.message, true);
+        }
+      }
+      updateControls();
+    };
+    socket.onerror = disconnected;
+    socket.onclose = disconnected;
+
+    editor.addEventListener('input', sourceEdited);
+    byId('open-file').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      fileInput.value = '';
+      const selection = ++fileSelection;
+      const version = documentVersion;
+      if (file.size > maxCharacters * 4 + 3) {
+        updateStatus('The selected file exceeds the document limit.', true);
+        return;
+      }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        if (version !== documentVersion || selection !== fileSelection) return;
+        const normalized = text.replace(/\r\n?/g, '\n');
+        if ([...normalized].length > maxCharacters) {
+          updateStatus('The selected file exceeds the character limit.', true);
+          return;
+        }
+        editor.value = normalized;
+        sourceEdited();
+      } catch {
+        if (version === documentVersion && selection === fileSelection) {
+          updateStatus('The selected file could not be read as UTF-8 text.', true);
+        }
+      }
+    });
+
+    byId('analyze').addEventListener('click', () => {
+      if (!send({ action: 'analyze', document: editor.value })) return;
+      operation = { kind: 'analysis', version: documentVersion, acknowledged: false, paused: false, stopping: false };
+      clearAnalysis('Analyzing document…');
+      updateStatus('Analyzing document…');
+      updateControls();
+    });
+
+    byId('select-all').addEventListener('click', () => {
+      if (approvals.size === candidates.size) approvals.clear();
+      else for (const id of candidates.keys()) approvals.add(id);
+      if (generation) {
+        clearPreview();
+        updateStatus('Approvals changed. Generate a preview for the current selection.');
+      }
+      updateControls();
+    });
+
+    byId('generate').addEventListener('click', () => {
+      if (!send({ action: 'start', revision, requirement_ids: [...approvals] })) return;
+      operation = { kind: 'generation', version: documentVersion, acknowledged: false, paused: false, stopping: false };
+      clearPreview();
+      updateStatus('Generating preview…');
+      updateControls();
+    });
+
+    for (const action of ['pause', 'resume', 'stop']) {
+      byId(action).addEventListener('click', () => {
+        if (!operation || !send({ action })) return;
+        if (action === 'pause') operation.paused = true;
+        if (action === 'resume') operation.paused = false;
+        if (action === 'stop') {
+          operation.stopping = true;
+          updateStatus('Stopping…');
+        }
+        updateControls();
+      });
+    }
+    updateControls();
+  </script>
+</body>
+</html>
