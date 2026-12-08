@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from nexus.core import MAX_DOCUMENT_CHARS, MAX_REQUIREMENTS, Requirement, analyze_requirements
 from nexus.generation import generate_project
+from nexus.patches import PatchConflict, PatchError
 from nexus.projects import ProjectConflict, ProjectNotFound, ProjectStore, ProjectStoreError
 
 app = FastAPI(title="Nexus IDE")
@@ -94,8 +95,23 @@ class OpenProject(Command):
     project_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 
 
+class PatchCommand(Command):
+    revision: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+    approval_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+
+
+class ReviewPatch(PatchCommand):
+    action: Literal["review_patch"]
+
+
+class ApplyPatch(PatchCommand):
+    action: Literal["apply_patch"]
+    base_revision: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None
+    plan_id: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
 COMMAND = TypeAdapter(Annotated[
-    Analyze | Start | Control | ProjectCommand | CreateProject | OpenProject,
+    Analyze | Start | Control | ProjectCommand | CreateProject | OpenProject | ReviewPatch | ApplyPatch,
     Field(discriminator="action"),
 ])
 
@@ -117,6 +133,7 @@ class Workspace:
         self.store = store
         self.project_id: str | None = None
         self.project_revision: str | None = None
+        self.reviewed_patch: ApplyPatch | None = None
         self.analysis: Analysis | None = None
         self.operation: Operation | None = None
         self.task: asyncio.Task | None = None
@@ -182,11 +199,15 @@ class Workspace:
         if isinstance(command, (ProjectCommand, CreateProject, OpenProject)):
             await self.select_project(command)
             return
+        if isinstance(command, PatchCommand):
+            await self.patch(command)
+            return
         if isinstance(command, Analyze):
             if not command.document.strip():
                 await self.error("invalid_message", "Enter requirements to analyze.")
                 return
             self.analysis = None
+            self.reviewed_patch = None
             self.operation = "analysis"
             self.delivery.set()
             await self.status("analyzing", "analysis", "Analyzing requirements.")
@@ -212,6 +233,7 @@ class Workspace:
             except ProjectStoreError as exc:
                 await self.project_error(exc)
                 return
+        self.reviewed_patch = None
         self.operation = "generation"
         self.delivery.set()
         await self.status("generating", "generation", "Generating a project preview.")
@@ -228,7 +250,7 @@ class Workspace:
                 await self.send("projects", items=self.store.list_projects())
                 return
             if command.action == "close_project":
-                project = {"project": None, "snapshot": None, "history": []}
+                project = {"project": None, "snapshot": None, "history": [], "workspace_revision": None}
             elif isinstance(command, CreateProject):
                 title = command.title.strip()
                 if not title or not title.isprintable():
@@ -253,7 +275,45 @@ class Workspace:
         self.project_id = project["project"]["id"] if project["project"] else None
         self.project_revision = analysis.revision if analysis else None
         self.analysis = analysis
+        self.reviewed_patch = None
         await self.send("project", **project)
+
+    async def patch(self, command: ReviewPatch | ApplyPatch):
+        if self.store is None or self.project_id is None:
+            await self.error("patch_invalid", "Open a saved project with a preview to review a patch.")
+            return
+        if isinstance(command, ApplyPatch) and self.reviewed_patch != command:
+            await self.error("project_conflict", "Review the current patch in this project before applying it.")
+            return
+        self.reviewed_patch = None
+        try:
+            if isinstance(command, ReviewPatch):
+                plan = self.store.prepare_patch(self.project_id, command.revision, command.approval_id)
+                self.reviewed_patch = ApplyPatch(
+                    action="apply_patch",
+                    revision=command.revision,
+                    approval_id=command.approval_id,
+                    base_revision=plan.base_revision,
+                    plan_id=plan.id,
+                )
+                await self.send(
+                    "patch",
+                    revision=command.revision,
+                    approval_id=command.approval_id,
+                    plan=plan.model_dump(mode="json"),
+                )
+            else:
+                workspace_revision, history = self.store.apply_patch(
+                    self.project_id, command.revision, command.approval_id, command.base_revision, command.plan_id,
+                )
+                await self.send("patch_applied", workspace_revision=workspace_revision, history=history)
+        except ProjectStoreError as exc:
+            await self.project_error(exc)
+        except PatchError as exc:
+            if isinstance(command, ApplyPatch) and isinstance(exc, PatchConflict):
+                await self.error("project_conflict", "The patch base changed. Reopen the project and review a new patch.")
+            else:
+                await self.error("patch_invalid", str(exc))
 
     async def control(self, action: str):
         operation = self.operation

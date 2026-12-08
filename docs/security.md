@@ -15,12 +15,13 @@ The browser, uploaded text, WebSocket messages, and provider results cross trust
 | Cancellation | Tear down session work on close and prevent stale delivery. Pause controls what the browser receives. Provider-side cancellation or billing cessation depends on provider behavior. |
 | Credentials | Exclude environment files from version control. Keep credential values out of UI state, model messages, error payloads, and artifacts. |
 | Project database | Store versioned project data in a private SQLite file and isolate it from source control. Use transactional writes so a record and its audit event commit together. Scope previews to their approval and reject stale updates. |
+| Patch review and apply | Read the current managed base for review. Require an explicit apply request for the exact plan served on the connection. Revalidate the plan and approval context against the current persisted state inside the apply transaction. The server writes the resulting text snapshot to SQLite. Downloaded diffs contain generated code and should be handled as project data. |
 
 ## Stored project data
 
 Persistence is opt-in through `NEXUS_DB_PATH`. The containing directory must already exist. Use a directory owned by the server's local operator and limit access to the operator. On POSIX systems the store requires a private database file. Keep permissions on the directory, database, SQLite sidecar files, and backups appropriately restricted.
 
-The SQLite file holds project names, original analyzed documents, requirement provenance, approval and preview history, and activity timestamps. These records are stored in plaintext with operator-managed retention. The workbench restores the newest committed state and shows up to 50 recent audit events. Older records accumulate in the database.
+The SQLite file holds project names, original analyzed documents, requirement provenance, approval and preview history, managed file snapshots, and activity timestamps. These records are stored in plaintext with operator-managed retention. The workbench restores the newest committed state and shows up to 50 recent audit events. Older records accumulate in the database.
 
 Use a SQLite-aware backup while the server is running or stop the server before copying the database. Protect backups like the source database. Any file copies keep their own retention lifecycle. To retire all data from one installation, stop its server and remove its database and the backups you intend to retire.
 

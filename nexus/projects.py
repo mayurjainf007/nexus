@@ -8,11 +8,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 1
+from pydantic import ValidationError
+
+from nexus.generation import Generation
+from nexus.patches import PatchPlan, build_patch, verify_patch_id
+
+SCHEMA_VERSION = 2
 HISTORY_LIMIT = 50
 _BUSY_TIMEOUT_SECONDS = 0.5
 
-_SCHEMA = (
+_SCHEMA_V1 = (
     """CREATE TABLE projects (
         id TEXT PRIMARY KEY NOT NULL,
         title TEXT NOT NULL,
@@ -55,6 +60,24 @@ _SCHEMA = (
     "CREATE INDEX analyses_head ON analyses(project_id, sequence DESC)",
     "CREATE INDEX approvals_head ON approvals(project_id, revision, sequence DESC)",
     "CREATE INDEX events_recent ON events(project_id, sequence DESC)",
+)
+_WORKSPACE_SCHEMA = (
+    """CREATE TABLE workspace_revisions (
+        sequence INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        revision TEXT NOT NULL,
+        base_revision TEXT,
+        analysis_revision TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        files TEXT NOT NULL,
+        UNIQUE (project_id, revision),
+        FOREIGN KEY (project_id, base_revision) REFERENCES workspace_revisions(project_id, revision),
+        FOREIGN KEY (project_id, analysis_revision, approval_id)
+            REFERENCES previews(project_id, revision, approval_id)
+    )""",
+    "CREATE INDEX workspace_head ON workspace_revisions(project_id, sequence DESC)",
+    "ALTER TABLE events ADD COLUMN workspace_revision TEXT",
 )
 
 
@@ -120,17 +143,27 @@ class ProjectStore:
     @staticmethod
     def _version(database: sqlite3.Connection) -> int:
         version = database.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, SCHEMA_VERSION):
+        if version not in (0, 1, SCHEMA_VERSION):
             raise ProjectStoreError("The local project database schema version is unsupported.")
         return version
 
     def _initialize(self) -> None:
         with self._transaction(write=True) as database:
-            if self._version(database) == SCHEMA_VERSION:
+            version = self._version(database)
+            if version == SCHEMA_VERSION:
                 return
-            if database.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
-                raise ProjectStoreError("The database already contains an unknown schema.")
-            for statement in _SCHEMA:
+            if version == 0:
+                if database.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+                    raise ProjectStoreError("The database already contains an unknown schema.")
+                for statement in _SCHEMA_V1:
+                    database.execute(statement)
+            else:
+                tables = {
+                    row["name"] for row in database.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
+                }
+                if not {"projects", "analyses", "approvals", "previews", "events"} <= tables:
+                    raise ProjectStoreError("The database does not contain a Nexus project schema.")
+            for statement in _WORKSPACE_SCHEMA:
                 database.execute(statement)
             database.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -174,6 +207,28 @@ class ProjectStore:
         ).fetchone()
 
     @staticmethod
+    def _workspace_head(database: sqlite3.Connection, project_id: str) -> str | None:
+        row = database.execute(
+            """SELECT revision FROM workspace_revisions
+               WHERE project_id = ?
+               ORDER BY sequence DESC LIMIT 1""",
+            (project_id,),
+        ).fetchone()
+        return row["revision"] if row else None
+
+    @staticmethod
+    def _workspace_files(
+        database: sqlite3.Connection, project_id: str, revision: str | None
+    ) -> dict[str, str]:
+        if revision is None:
+            return {}
+        row = database.execute(
+            "SELECT files FROM workspace_revisions WHERE project_id = ? AND revision = ?",
+            (project_id, revision),
+        ).fetchone()
+        return json.loads(row["files"])
+
+    @staticmethod
     def _event(
         database: sqlite3.Connection,
         project_id: str,
@@ -182,17 +237,18 @@ class ProjectStore:
         approval_id: str | None = None,
         *,
         created_at: str | None = None,
+        workspace_revision: str | None = None,
     ) -> None:
         database.execute(
-            """INSERT INTO events (project_id, kind, revision, approval_id, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (project_id, kind, revision, approval_id, created_at or _timestamp()),
+            """INSERT INTO events (project_id, kind, revision, approval_id, created_at, workspace_revision)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (project_id, kind, revision, approval_id, created_at or _timestamp(), workspace_revision),
         )
 
     @staticmethod
     def _history(database: sqlite3.Connection, project_id: str) -> list[dict]:
         rows = database.execute(
-            """SELECT kind, revision, approval_id, created_at FROM events
+            """SELECT kind, revision, approval_id, created_at, workspace_revision FROM events
                WHERE project_id = ?
                ORDER BY sequence DESC LIMIT ?""",
             (project_id, HISTORY_LIMIT),
@@ -234,7 +290,12 @@ class ProjectStore:
                     "approval_id": approval["id"] if approval else None,
                     "result": json.loads(preview["result"]) if preview else None,
                 }
-            return {"project": project, "snapshot": snapshot, "history": self._history(database, project_id)}
+            return {
+                "project": project,
+                "snapshot": snapshot,
+                "workspace_revision": self._workspace_head(database, project_id),
+                "history": self._history(database, project_id),
+            }
 
     def save_analysis(
         self,
@@ -268,10 +329,7 @@ class ProjectStore:
     ) -> tuple[str, list[dict]]:
         approval_id = uuid4().hex
         with self._transaction(write=True) as database:
-            self._project(database, project_id)
-            analysis = self._analysis(database, project_id)
-            if analysis is None or analysis["revision"] != revision:
-                raise ProjectConflict("The project analysis changed. Reopen the project.")
+            analysis = self._require_current_analysis(database, project_id, revision)
             approved = set(ids)
             candidates = {item["id"] for item in json.loads(analysis["items"])}
             if not approved or len(approved) != len(ids) or not approved <= candidates:
@@ -289,13 +347,7 @@ class ProjectStore:
     ) -> list[dict]:
         encoded_result = json.dumps(result, allow_nan=False)
         with self._transaction(write=True) as database:
-            self._project(database, project_id)
-            analysis = self._analysis(database, project_id)
-            if analysis is None or analysis["revision"] != revision:
-                raise ProjectConflict("The project analysis changed. Reopen the project.")
-            approval = self._approval(database, project_id, revision)
-            if approval is None or approval["id"] != approval_id:
-                raise ProjectConflict("The project approval changed. Reopen the project.")
+            self._require_current_approval(database, project_id, revision, approval_id)
             if self._preview(database, project_id, revision, approval_id) is not None:
                 raise ProjectConflict("This approval already has a preview.")
             database.execute(
@@ -305,3 +357,69 @@ class ProjectStore:
             )
             self._event(database, project_id, "preview_recorded", revision, approval_id)
             return self._history(database, project_id)
+
+    def _require_current_analysis(
+        self, database: sqlite3.Connection, project_id: str, revision: str
+    ) -> sqlite3.Row:
+        self._project(database, project_id)
+        analysis = self._analysis(database, project_id)
+        if analysis is None or analysis["revision"] != revision:
+            raise ProjectConflict("The project analysis changed. Reopen the project.")
+        return analysis
+
+    def _require_current_approval(
+        self, database: sqlite3.Connection, project_id: str, revision: str, approval_id: str
+    ) -> None:
+        self._require_current_analysis(database, project_id, revision)
+        approval = self._approval(database, project_id, revision)
+        if approval is None or approval["id"] != approval_id:
+            raise ProjectConflict("The project approval changed. Reopen the project.")
+
+    def _reviewed_generation(
+        self, database: sqlite3.Connection, project_id: str, revision: str, approval_id: str
+    ) -> Generation:
+        self._require_current_approval(database, project_id, revision, approval_id)
+        preview = self._preview(database, project_id, revision, approval_id)
+        if preview is None:
+            raise ProjectConflict("Generate a project preview before reviewing a patch.")
+        try:
+            return Generation.model_validate_json(preview["result"])
+        except ValidationError as exc:
+            raise ProjectStoreError("The saved project preview could not be read.") from exc
+
+    def prepare_patch(
+        self, project_id: str, analysis_revision: str, approval_id: str
+    ) -> PatchPlan:
+        with self._transaction() as database:
+            generation = self._reviewed_generation(database, project_id, analysis_revision, approval_id)
+            base_revision = self._workspace_head(database, project_id)
+            files = self._workspace_files(database, project_id, base_revision)
+        return build_patch(base_revision, files, generation)
+
+    def apply_patch(
+        self,
+        project_id: str,
+        analysis_revision: str,
+        approval_id: str,
+        base_revision: str | None,
+        plan_id: str,
+    ) -> tuple[str, list[dict]]:
+        with self._transaction(write=True) as database:
+            generation = self._reviewed_generation(database, project_id, analysis_revision, approval_id)
+            if self._workspace_head(database, project_id) != base_revision:
+                raise ProjectConflict("The managed workspace changed. Review a new patch.")
+            files = self._workspace_files(database, project_id, base_revision)
+            updated = verify_patch_id(plan_id, base_revision, files, generation)
+            workspace_revision = uuid4().hex
+            database.execute(
+                """INSERT INTO workspace_revisions (
+                       project_id, revision, base_revision, analysis_revision, approval_id, plan_id, files
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (project_id, workspace_revision, base_revision, analysis_revision, approval_id, plan_id,
+                 json.dumps(updated, allow_nan=False)),
+            )
+            self._event(
+                database, project_id, "patch_applied", analysis_revision, approval_id,
+                workspace_revision=workspace_revision,
+            )
+            return workspace_revision, self._history(database, project_id)

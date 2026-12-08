@@ -41,11 +41,21 @@ An interrupted analysis leaves the saved revision unchanged. An interrupted gene
 
 When another tab has updated the project, reopen it to load the saved version. The workbench prompts before replacing unsaved changes. Unchanged requirement IDs provide the link between saved revisions. Changed wording may appear under a new ID. Review and approve each new revision separately.
 
-The SQLite file stores source text, requirement quotes, approvals, and generated previews in plaintext. Keep the database and backups private. The example `.nexus/` folder is ignored by Git. The operator manages retention at the database-file level. See [the security model](docs/security.md) for storage and backup details.
+The SQLite file stores source text, requirement quotes, approvals, generated previews, and applied file snapshots in plaintext. Keep the database and backups private. The example `.nexus/` folder is ignored by Git. The operator manages retention at the database-file level. See [the security model](docs/security.md) for storage and backup details.
+
+## Review and apply a patch
+
+1. Generate a preview in a saved project. In offline mode the proposed files remain an illustrative scaffold.
+2. Select **Review patch** in **File preview** to compare the saved preview with the project's current file snapshot. Review the create and replace operations, requirement links, and unified diff. Preparing a patch is read-only. **Download .patch** exports the diff for separate Git review against a matching base.
+3. Select **Apply to project** to commit the reviewed changes as a new SQLite file revision and record an activity event. This action changes only the local project database. Generated contents stay inert.
+
+After reloading, reopening a project, or receiving a conflict, review a fresh patch against the current snapshot before applying. The managed snapshot supports up to 120 files. Each file is limited to 24,000 characters, and the snapshot and diff each have a 600,000-character limit.
+
+Opening a version 1 database with this release migrates it to version 2 and preserves the existing history. Save a private backup before upgrading. To open the projects in a version 1 release again, use that backup.
 
 ## Engineering
 
-Run `python -m pytest -q` with the test extra installed. The tests exercise the local workflow and use mocked responses for model behavior. CI also builds and smoke-tests the wheel from outside the checkout.
+Run `python -m pytest -q` with the test extra installed and Git on your path. The tests exercise the local workflow and use mocked responses for model behavior. CI also builds and smoke-tests the wheel from outside the checkout.
 
 - [Architecture and discipline responsibilities](docs/architecture.md)
 - [Engineering backlog and acceptance criteria](docs/backlog.md)
@@ -53,3 +63,4 @@ Run `python -m pytest -q` with the test extra installed. The tests exercise the 
 - [Testing and release strategy](docs/verification.md)
 - [ADR 0001 on revision-bound previews](docs/adr/0001-revision-bound-in-memory-previews.md)
 - [ADR 0002 on durable local projects](docs/adr/0002-durable-local-projects.md)
+- [ADR 0003 on reviewed patches](docs/adr/0003-reviewed-managed-patches.md)
