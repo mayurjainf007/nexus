@@ -10,6 +10,7 @@
 | Protocol and acceptance tests | Start from user input through the normal application entry point. Verify approval before generation, stale and unknown selections, multi-file preview, traceability, cancellation, origin restrictions, and visible recovery from invalid messages. |
 | Persistence and concurrency tests | Use an isolated SQLite database. Exercise optimistic conflicts, owner-private files on POSIX, transactional audit records, restart and reopen recovery, and approval-to-preview linkage after cancellation or provider failure. Exercise both temporary and durable workspaces. |
 | Patch and migration tests | Check the exported diff against an isolated Git fixture. Exercise the review requirement, stale analysis or approval, managed base conflicts, and atomic commit of a file snapshot with its audit event. Migrate a version 1 database fixture and check that historical data remains accessible. |
+| Generation run tests | Exercise start, pause, resume, stop, invalidation, disconnect, provider failure, and completion. Race preview publication against an analysis or approval committed in a second connection. Check atomic preview and completion persistence, event order, reload and refresh, and migration from versions 1 and 2. |
 | Installation checks | Build a wheel, install it in an isolated environment, and assert the home page serves its packaged assets with the intended security headers. |
 | Browser checks | Exercise keyboard navigation, selection and status changes, source and file rendering, and disconnect handling. Record browser and version when availability requires a manual or ad hoc run. |
 
@@ -25,6 +26,6 @@ The first increment targets local installation. The delivery pipeline produces a
 
 ## Stacked pull requests
 
-Review the durable projects change against `main`. Review the follow-up structured plan and Git patch change against the durable projects branch while the parent pull request is open. Each change has its own acceptance gate.
+Review the durable projects change against `main`. While each parent is open, review structured patches against durable projects and generation runs against structured patches. Each change has its own acceptance gate.
 
 Merge the parent first. If GitHub preserves the parent commits in `main`, retarget the child to `main` after fetching and verifying the diff. If the parent is squash merged, create an isolated local review branch from the child and rebase the child-only commits onto updated `main` using the original parent tip as the boundary. Review the resulting diff and commit list, then rerun its tests before updating the child review. Preserve unrelated commits and worktree changes throughout the branch update.

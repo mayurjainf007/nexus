@@ -171,7 +171,7 @@
     .provenance, .backlinks { margin: 0.5rem 0 0 1.45rem; font-size: 0.8125rem; color: var(--muted); }
     summary { cursor: pointer; }
     blockquote { margin: 0.5rem 0; padding-left: 0.75rem; border-left: 2px solid var(--line); white-space: pre-wrap; }
-    .preview, .patch { grid-column: 1 / -1; }
+    .preview, .patch, .runs { grid-column: 1 / -1; }
     .preview-heading-actions { display: flex; gap: 0.625rem; align-items: center; flex-wrap: wrap; }
     .preview-meta { padding: 0.875rem 1.125rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
     .preview-meta p + p { margin-top: 0.5rem; }
@@ -219,6 +219,22 @@
     .patch pre { border-radius: 0; }
     .patch-actions { justify-content: flex-end; }
     .patch-outcome { flex: 1 1 14rem; overflow-wrap: anywhere; }
+    .runs-note { padding: 0.75rem 1.125rem; }
+    .run-list { margin: 0; padding: 0; list-style: none; }
+    .run { padding: 0.75rem 1.125rem; border-top: 1px solid var(--line); }
+    .run-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.5rem; }
+    .run-state {
+      padding: 0.125rem 0.375rem;
+      border-radius: 4px;
+      font-size: 0.8125rem;
+      background: #e9eee7;
+    }
+    .run-state[data-state="completed"] { color: #175840; background: #e1ede1; }
+    .run-state[data-state="paused"] { color: #594509; background: #fff4d8; }
+    .run-state[data-state="failed"] { color: #9a302b; background: #faedeb; }
+    .run-details { margin-top: 0.375rem; overflow-wrap: anywhere; }
+    .run-details p { margin-top: 0.25rem; }
+    .run-details ol { margin: 0.375rem 0 0; padding-left: 1rem; }
     .trace-link {
       margin: 0.375rem 0.375rem 0 0;
       padding: 0.25rem 0.5rem;
@@ -357,6 +373,14 @@
           <button id="apply-patch" class="primary" type="button">Apply to project</button>
         </div>
       </section>
+      <section id="runs" class="panel runs" aria-labelledby="runs-heading" hidden>
+        <div class="panel-header">
+          <h2 id="runs-heading">Generation runs</h2>
+          <button id="refresh-runs" type="button">Refresh runs</button>
+        </div>
+        <p id="runs-note" class="runs-note meta" aria-live="polite" aria-atomic="true">No generation runs yet.</p>
+        <ul id="run-list" class="run-list" aria-label="Recent generation runs"></ul>
+      </section>
     </div>
   </main>
   <script>
@@ -378,6 +402,21 @@
       preview_recorded: 'Preview saved',
       patch_applied: 'Patch applied',
     };
+    const runStates = {
+      running: 'Running',
+      paused: 'Paused',
+      completed: 'Completed',
+      canceled: 'Canceled',
+      failed: 'Failed',
+    };
+    const runReasons = {
+      user_stopped: 'Stopped by user',
+      source_changed: 'Source changed',
+      connection_closed: 'Connection closed',
+      superseded: 'Superseded',
+      generation_failed: 'Generation failed',
+      storage_failed: 'Storage failed',
+    };
     let ready = false;
     let maxCharacters = 50000;
     let documentLength = [...editor.value].length;
@@ -397,6 +436,8 @@
     let patchRequest = null;
     let reviewedPatch = null;
     let patchApplied = false;
+    let runsRequest = null;
+    let refreshRunsQueued = false;
     const connection = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(connection + '//' + location.host + '/stream');
 
@@ -417,10 +458,14 @@
       return Boolean(currentProject && generation && revision && savedApprovalId && !hasDraft() && !reopenRequired);
     }
 
+    function switchingProjects() {
+      return Boolean(projectRequest && projectRequest !== 'list_projects');
+    }
+
     function updateProjectControls() {
       if (!projectsEnabled) return;
       const available = ready && !operation && !projectRequest && !patchRequest;
-      const editingLocked = (projectRequest && projectRequest !== 'list_projects') || patchRequest?.action === 'apply_patch';
+      const editingLocked = switchingProjects() || patchRequest?.action === 'apply_patch';
       const selected = projectChoice.value === currentProject?.id;
       const state = currentProject ? 'Project: ' + currentProject.title : 'Temporary workspace';
       byId('project-current').textContent = state + (
@@ -439,6 +484,7 @@
       byId('open-file').disabled = Boolean(editingLocked);
       byId('workspace-revision').hidden = !workspaceRevision;
       byId('workspace-revision').textContent = workspaceRevision ? 'Managed workspace revision ' + workspaceRevision : '';
+      byId('refresh-runs').disabled = !ready || switchingProjects() || Boolean(runsRequest);
     }
 
     function updateControls() {
@@ -506,8 +552,15 @@
       documentVersion++;
       documentLength = [...editor.value].length;
       clearAnalysis('Analyze this version of the document to review its requirements.');
+      const active = operation;
+      if (active && !active.stopping && send({ action: 'invalidate' })) {
+        active.stopping = true;
+        active.invalidated = true;
+      }
       if (documentLength > maxCharacters) {
         updateStatus('The document exceeds the character limit.', true);
+      } else if (operation?.invalidated) {
+        updateStatus('Source changed. Canceling work on the previous version…');
       } else if (operation || patchRequest) {
         updateStatus('The source changed. The current operation’s result will be discarded.');
       } else if (ready) {
@@ -534,10 +587,23 @@
       updateControls();
     }
 
+    function requestRuns() {
+      if (!currentProject || switchingProjects() || !ready) return;
+      if (runsRequest) {
+        refreshRunsQueued = true;
+        return;
+      }
+      if (!send({ action: 'list_runs' })) return;
+      runsRequest = currentProject.id;
+      byId('refresh-runs').disabled = true;
+    }
+
     function disconnected() {
       ready = false;
       projectRequest = null;
       patchRequest = null;
+      runsRequest = null;
+      refreshRunsQueued = false;
       byId('mode').textContent = 'Disconnected';
       if (operation?.kind === 'analysis' && operation.version === documentVersion) {
         clearAnalysis('Analysis was interrupted.');
@@ -554,6 +620,11 @@
       return element;
     }
 
+    function formatTimestamp(value) {
+      const date = new Date(value);
+      return Number.isFinite(date.getTime()) ? date.toLocaleString() : value;
+    }
+
     function renderProjects(preferred = projectChoice.value) {
       projectChoice.replaceChildren(new Option(
         projects.size ? 'Select a project' : 'No saved projects', '',
@@ -567,17 +638,65 @@
     function renderHistory(history) {
       byId('history').hidden = !currentProject;
       const entries = history.map(entry => {
-        const timestamp = new Date(entry.created_at);
-        const time = Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleString() : entry.created_at;
+        const time = formatTimestamp(entry.created_at);
         const kind = historyLabels[entry.kind] ?? entry.kind;
         return textNode('li', kind + ' · ' + time);
       });
       byId('history-items').replaceChildren(...entries);
     }
 
+    function renderRuns(runs, preserveOpen = true) {
+      byId('runs').hidden = !currentProject;
+      const list = byId('run-list');
+      const open = preserveOpen
+        ? new Set([...list.querySelectorAll('details[open]')].map(details => details.dataset.runId))
+        : new Set();
+      const focusedRun = preserveOpen && list.contains(document.activeElement)
+        ? document.activeElement.closest('details')?.dataset.runId : null;
+      byId('runs-note').textContent = runs.length
+        ? runs.length + (runs.length === 1 ? ' recent run' : ' recent runs') : 'No generation runs yet.';
+      list.replaceChildren(...runs.map(run => {
+        const row = document.createElement('li');
+        row.className = 'run';
+        const header = document.createElement('div');
+        header.className = 'run-summary';
+        const state = textNode('strong', runStates[run.state] ?? run.state, 'run-state');
+        state.dataset.state = run.state;
+        const time = textNode('time', formatTimestamp(run.updated_at), 'meta');
+        time.dateTime = run.updated_at;
+        header.append(state, time);
+        if (run.reason) header.append(textNode('span', runReasons[run.reason] ?? run.reason, 'meta'));
+        const details = document.createElement('details');
+        details.className = 'run-details meta';
+        details.dataset.runId = run.id;
+        details.open = open.has(run.id);
+        details.append(
+          textNode('summary', 'Run events'),
+          textNode('p', 'Approval ' + run.id),
+          textNode('p', 'Requirements revision ' + run.revision),
+          textNode('p', 'Approved requirements ' + run.approved_ids.join(', ')),
+        );
+        const timeline = document.createElement('ol');
+        for (const event of run.events) {
+          const label = runStates[event.state] ?? event.state;
+          const reason = event.reason ? ' · ' + (runReasons[event.reason] ?? event.reason) : '';
+          timeline.append(textNode('li', label + reason + ' · ' + formatTimestamp(event.created_at)));
+        }
+        details.append(timeline);
+        row.append(header, details);
+        return row;
+      }));
+      if (focusedRun) {
+        const details = [...list.querySelectorAll('details')].find(item => item.dataset.runId === focusedRun);
+        details?.querySelector('summary')?.focus({ preventScroll: true });
+      }
+    }
+
     function restoreProject(message) {
       if (projectRequest === 'create_project') projectTitle.value = '';
       projectRequest = null;
+      runsRequest = null;
+      refreshRunsQueued = false;
       currentProject = message.project;
       workspaceRevision = message.workspace_revision ?? null;
       reopenRequired = false;
@@ -598,6 +717,7 @@
       if (currentProject) projects.set(currentProject.id, currentProject);
       renderProjects(currentProject?.id ?? '');
       renderHistory(message.history);
+      renderRuns(message.runs ?? [], false);
       updateStatus(currentProject ? 'Project opened.' : 'Temporary workspace ready.');
     }
 
@@ -749,6 +869,14 @@
         renderProjects();
       } else if (message.type === 'project') {
         restoreProject(message);
+      } else if (message.type === 'runs' && message.project_id === runsRequest) {
+        const refreshAgain = refreshRunsQueued;
+        runsRequest = null;
+        refreshRunsQueued = false;
+        if (currentProject?.id === message.project_id && !switchingProjects()) {
+          renderRuns(message.items);
+          if (refreshAgain) requestRuns();
+        }
       } else if (message.type === 'requirements' && operation?.kind === 'analysis') {
         const stopped = operation.stopping;
         if (currentProject) {
@@ -758,8 +886,8 @@
           if (message.history) renderHistory(message.history);
         }
         operation = null;
-        if (stopped) {
-          if (currentDocument) clearAnalysis('Analysis result discarded.');
+        if (stopped && currentDocument) {
+          clearAnalysis('Analysis result discarded.');
           updateStatus(currentProject
             ? 'Analysis delivery canceled. Reopen the project to view its saved analysis.'
             : 'Analysis result discarded.');
@@ -776,11 +904,13 @@
         savedApprovals = new Set(operation.approvedIds);
         savedApprovalId = message.approval_id;
         if (message.history) renderHistory(message.history);
+        requestRuns();
       } else if (message.type === 'generation' && operation?.kind === 'generation') {
         const stopped = operation.stopping;
         if (currentProject && message.history) renderHistory(message.history);
         operation = null;
-        if (stopped) {
+        requestRuns();
+        if (stopped && currentDocument) {
           updateStatus(currentProject
             ? 'Preview delivery canceled. Reopen the project to view its saved preview.'
             : 'Preview discarded.');
@@ -809,14 +939,29 @@
         updateStatus('Patch applied to the managed workspace.');
       } else if (message.type === 'status' && operation && operation.kind === message.operation) {
         if (message.state === 'stopped') {
+          const invalidated = operation.invalidated;
+          const wasGeneration = operation.kind === 'generation';
           if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis stopped.');
           operation = null;
-          updateStatus(message.message);
+          updateStatus(invalidated
+            ? 'Source changed. Previous work canceled. Analyze the current version.'
+            : message.message);
+          if (wasGeneration) requestRuns();
         } else {
           operation.acknowledged = true;
           operation.paused = message.state === 'paused';
           if (currentDocument && !operation.stopping) updateStatus(message.message);
+          if (operation.kind === 'generation' && ['paused', 'resumed'].includes(message.state)) requestRuns();
         }
+      } else if (message.type === 'error' && message.action === 'list_runs') {
+        const selected = runsRequest && currentProject?.id === runsRequest && !switchingProjects();
+        const refreshAgain = selected && refreshRunsQueued;
+        if (selected) {
+          byId('runs-note').textContent = message.message;
+        }
+        runsRequest = null;
+        refreshRunsQueued = false;
+        if (refreshAgain) requestRuns();
       } else if (message.type === 'error') {
         const projectError = ['project_conflict', 'project_not_found', 'project_unavailable'].includes(message.code);
         if (projectError && currentProject && (
@@ -832,8 +977,10 @@
         patchRequest = null;
         const terminal = operation && (operation.kind === message.operation || !operation.acknowledged || projectError);
         if (terminal) {
+          const wasGeneration = operation.kind === 'generation';
           if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis failed. Try again.');
           operation = null;
+          if (wasGeneration) requestRuns();
         }
         if ((terminal && !currentDocument) || (stalePatch && !projectError)) {
           updateStatus('Source updated. Analyze the current document to continue.');
@@ -848,6 +995,7 @@
 
     projectChoice.addEventListener('change', updateControls);
     projectTitle.addEventListener('input', updateControls);
+    byId('refresh-runs').addEventListener('click', requestRuns);
     byId('list-projects').addEventListener('click', () => requestProject('list_projects'));
     byId('open-project').addEventListener('click', () => {
       requestProject('open_project', { project_id: projectChoice.value });

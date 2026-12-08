@@ -35,12 +35,22 @@ Deliver vertical increments through the browser and server. Each pull request sh
 | M2b.4 | Reject conflicting paths, unsupported content, oversized output, and no-op plans. Keep patch application within the project database. |
 | M2b.5 | Open a version 1 database with saved project history. Upgrade it to version 2 and restore existing records with an empty managed file base. |
 
+## M3a — Generation runs and live invalidation
+
+| Acceptance | Condition |
+| --- | --- |
+| M3a.1 | Start generation for a saved project. Commit the run's start event and exact approval together. Record pause and resume as delivery controls. Commit the completed event and preview together. |
+| M3a.2 | Stop generation, edit the source mid-run, or close the connection. Record one terminal event for active durable work and reject later publication from that run. Record generation failure with a bounded reason. |
+| M3a.3 | Save a newer analysis or accept a newer approval in a second tab. Revoke the superseded run and prevent its preview from publishing if the superseding transaction wins. |
+| M3a.4 | Reopen or refresh a saved project and inspect recent runs and their recorded event order. Complete the temporary workflow with live invalidation and no durable records. |
+| M3a.5 | Migrate version 1 and 2 databases, preserving approval, preview, and applied file history. Start recording run events with new generation requests. |
+
 ## Subsequent increments
 
 | Milestone | Depends on | Deliverable | Acceptance gate |
 | --- | --- | --- | --- |
-| M3 — Continuous generation and steering | M2b | Run events, per-requirement generation, editable plans, dependency-aware cancellation and regeneration, and bounded speculative generation | Editing one requirement cancels work invalidated by reachable dependencies while eligible artifacts remain reusable. Approving a valid speculative result avoids duplicate work. Stale, canceled, and unapproved speculative output cannot publish to the active project. |
-| M4 — Independent continuous validation | M2b, then M3 for incremental validation | Separate evaluator, isolated workers, repeatable acceptance suites, and linked evidence | A seeded regression fails an independently authored acceptance check. The record names the exact input revision, artifact, evaluator, and outcome. Isolation checks demonstrate confinement and quota enforcement before enabling generated-code execution. |
+| M3b — Dependency-aware generation and steering | M3a | Per-requirement generation, editable plans, dependency-aware cancellation and regeneration, and bounded speculative generation | Editing one requirement cancels work invalidated by reachable dependencies while eligible artifacts remain reusable. Approving a valid speculative result avoids duplicate work. Stale, canceled, and unapproved speculative output cannot publish to the active project. |
+| M4 — Independent continuous validation | M2b, then M3b for incremental validation | Separate evaluator, isolated workers, repeatable acceptance suites, and linked evidence | A seeded regression fails an independently authored acceptance check. The record names the exact input revision, artifact, evaluator, and outcome. Isolation checks demonstrate confinement and quota enforcement before enabling generated-code execution. |
 | M5 — Architecture branches and engineering history | M2b, M4 | Alternative design branches, architectural decision records, and comparison with validation evidence | Evaluate two branches against the same approved snapshot. Review their differences and recorded tradeoffs before selecting an outcome. Preserve an auditable history after selection. |
 | M6 — Bidirectional traceability and drift | M2a–M5 | Navigable requirement → decision → artifact → test lineage, explicit requirement edit/split/merge decisions, and revision-aware drift detection | Traverse links from a requirement to evidence and back. A source, artifact, or dependency change identifies impacted links and distinguishes missing, stale, and failing evidence. |
 

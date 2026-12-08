@@ -78,11 +78,11 @@ class Start(Command):
 
 
 class Control(Command):
-    action: Literal["pause", "resume", "stop"]
+    action: Literal["pause", "resume", "stop", "invalidate"]
 
 
 class ProjectCommand(Command):
-    action: Literal["list_projects", "close_project"]
+    action: Literal["list_projects", "close_project", "list_runs"]
 
 
 class CreateProject(Command):
@@ -122,6 +122,12 @@ class Analysis:
     requirements: tuple[Requirement, ...]
 
 
+@dataclass(frozen=True)
+class ActiveRun:
+    revision: str
+    approval_id: str
+
+
 class Workspace:
     def __init__(
         self, socket: WebSocket, client: AsyncOpenAI | None, model: str,
@@ -135,6 +141,7 @@ class Workspace:
         self.project_revision: str | None = None
         self.reviewed_patch: ApplyPatch | None = None
         self.analysis: Analysis | None = None
+        self.active_run: ActiveRun | None = None
         self.operation: Operation | None = None
         self.task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
@@ -180,6 +187,9 @@ class Workspace:
             if self.task is not None:
                 self.task.cancel()
                 await asyncio.gather(self.task, return_exceptions=True)
+            failure = self.finish_run("canceled", "connection_closed")
+            if failure is not None:
+                logger.warning("Nexus could not finish a disconnected run (%s)", failure)
 
     async def dispatch(self, text: str | None):
         try:
@@ -192,6 +202,9 @@ class Workspace:
 
         if isinstance(command, Control):
             await self.control(command.action)
+            return
+        if isinstance(command, ProjectCommand) and command.action == "list_runs":
+            await self.list_runs()
             return
         if self.operation is not None:
             await self.error("busy", "Finish or stop the active operation first.")
@@ -233,6 +246,7 @@ class Workspace:
             except ProjectStoreError as exc:
                 await self.project_error(exc)
                 return
+            self.active_run = ActiveRun(snapshot.revision, approval_id)
         self.reviewed_patch = None
         self.operation = "generation"
         self.delivery.set()
@@ -250,7 +264,7 @@ class Workspace:
                 await self.send("projects", items=self.store.list_projects())
                 return
             if command.action == "close_project":
-                project = {"project": None, "snapshot": None, "history": [], "workspace_revision": None}
+                project = {"project": None, "snapshot": None, "history": [], "workspace_revision": None, "runs": []}
             elif isinstance(command, CreateProject):
                 title = command.title.strip()
                 if not title or not title.isprintable():
@@ -277,6 +291,17 @@ class Workspace:
         self.analysis = analysis
         self.reviewed_patch = None
         await self.send("project", **project)
+
+    async def list_runs(self):
+        if self.store is None or self.project_id is None:
+            await self.error("project_unavailable", "Open a saved project to view generation runs.", action="list_runs")
+            return
+        try:
+            runs = self.store.list_runs(self.project_id)
+        except ProjectStoreError as exc:
+            await self.project_error(exc, action="list_runs")
+            return
+        await self.send("runs", project_id=self.project_id, items=runs)
 
     async def patch(self, command: ReviewPatch | ApplyPatch):
         if self.store is None or self.project_id is None:
@@ -315,20 +340,62 @@ class Workspace:
             else:
                 await self.error("patch_invalid", str(exc))
 
+    def record_run_state(self, state: str, reason: str | None = None):
+        run = self.active_run
+        if run is not None:
+            self.store.record_run_state(self.project_id, run.revision, run.approval_id, state, reason)
+
+    def finish_run(self, state: str, reason: str) -> ProjectStoreError | None:
+        try:
+            self.record_run_state(state, reason)
+        except ProjectStoreError as exc:
+            return exc
+        finally:
+            self.active_run = None
+        return None
+
+    async def fail_project_operation(self, exc: ProjectStoreError, operation: Operation):
+        if isinstance(exc, ProjectConflict):
+            failure = self.finish_run("canceled", "superseded")
+        else:
+            failure = self.finish_run("failed", "storage_failed")
+        if failure is not None:
+            logger.warning("Nexus could not close a failed project run (%s)", failure)
+        await self.project_error(exc, operation=operation)
+
+    async def cancel_task(self):
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+        self.operation = None
+        self.delivery.set()
+
     async def control(self, action: str):
         operation = self.operation
-        if action == "stop" and operation is not None:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
-            self.operation = None
-            self.delivery.set()
-            await self.status("stopped", operation, "Operation stopped.")
-        elif action == "pause" and operation == "generation":
-            self.delivery.clear()
-            await self.status("paused", operation, "Preview delivery paused.")
-        elif action == "resume" and operation == "generation":
-            self.delivery.set()
-            await self.status("resumed", operation, "Preview delivery resumed.")
+        if action == "invalidate" and operation is None:
+            return
+        if action in ("stop", "invalidate") and operation is not None:
+            await self.cancel_task()
+            reason = "source_changed" if action == "invalidate" else "user_stopped"
+            failure = self.finish_run("canceled", reason)
+            if failure is not None:
+                await self.project_error(failure, operation=operation)
+                return
+            message = "Source changed. Operation stopped." if action == "invalidate" else "Operation stopped."
+            await self.status("stopped", operation, message)
+        elif action in ("pause", "resume") and operation == "generation":
+            paused = action == "pause"
+            try:
+                self.record_run_state("paused" if paused else "running")
+            except ProjectStoreError as exc:
+                await self.cancel_task()
+                await self.fail_project_operation(exc, operation)
+                return
+            if paused:
+                self.delivery.clear()
+                await self.status("paused", operation, "Preview delivery paused.")
+            else:
+                self.delivery.set()
+                await self.status("resumed", operation, "Preview delivery resumed.")
         else:
             await self.error("invalid_state", "This control is unavailable for the current operation.")
 
@@ -355,6 +422,10 @@ class Workspace:
             logger.warning("Nexus %s failed (%s)", operation, type(exc).__name__)
             async with self.lock:
                 self.operation = None
+                failure = self.finish_run("failed", "generation_failed")
+                if failure is not None:
+                    await self.project_error(failure, operation=operation)
+                    return
                 await self.error(
                     "operation_failed",
                     f"{operation.capitalize()} failed. Check the server log and try again.",
@@ -380,8 +451,9 @@ class Workspace:
                                 self.project_id, revision, approval_id, payload["result"],
                             )
                 except ProjectStoreError as exc:
-                    await self.project_error(exc, operation=operation)
+                    await self.fail_project_operation(exc, operation)
                     return
+                self.active_run = None
                 if isinstance(source, str):
                     self.analysis = snapshot
                     await self.send("requirements", **payload)
