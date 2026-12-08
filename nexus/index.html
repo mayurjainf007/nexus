@@ -21,7 +21,7 @@
 
     *, *::before, *::after { box-sizing: border-box; }
     body { margin: 0; }
-    button, textarea, input { font: inherit; }
+    button, textarea, input, select { font: inherit; }
     button {
       border: 1px solid var(--line);
       border-radius: 6px;
@@ -34,7 +34,7 @@
     }
     button:hover:not(:disabled) { background: #eaf1e9; }
     button:disabled { cursor: default; opacity: 0.5; }
-    button:focus-visible, textarea:focus-visible, input:focus-visible {
+    button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible {
       outline: 2px solid #2d835e;
       outline-offset: 3px;
     }
@@ -80,6 +80,36 @@
       color: #594509;
       font-size: 0.875rem;
     }
+    .projects {
+      margin-top: 1.25rem;
+      padding: 1rem 1.125rem;
+    }
+    .project-heading, .project-controls, .project-field {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.625rem;
+    }
+    .project-heading { justify-content: space-between; }
+    .project-current { margin-block: 0.5rem 0.75rem; overflow-wrap: anywhere; }
+    .project-controls { justify-content: space-between; }
+    .project-field { flex: 1 1 24rem; }
+    .project-field label { color: var(--muted); font-size: 0.8125rem; }
+    .project-field input, .project-field select {
+      flex: 1 1 9rem;
+      width: 9rem;
+      min-width: 0;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #f7f9f5;
+      padding: 0.625rem 0.5rem;
+      font-size: 0.875rem;
+    }
+    .project-note, .history { margin-top: 0.75rem; }
+    .project-warning { margin-block: 0.625rem; color: #9a302b; font-size: 0.875rem; }
+    .history ol { margin: 0.375rem 0 0; padding-left: 1.375rem; }
+    .history li + li { margin-top: 0.25rem; }
     .operation {
       display: flex;
       align-items: center;
@@ -207,6 +237,32 @@
     <h1>Requirements workbench</h1>
     <p class="lede">Review requirements against the source document, then generate a file preview from the requirements you approve.</p>
     <p id="privacy" class="privacy" hidden>Provider mode sends the document and approved requirements to the configured OpenAI model. Use documents you can share with the provider.</p>
+    <section id="projects" class="panel projects" aria-labelledby="projects-heading" hidden>
+      <div class="project-heading">
+        <h2 id="projects-heading">Local projects</h2>
+        <button id="close-project" type="button" hidden>Temporary workspace</button>
+      </div>
+      <p id="project-current" class="project-current meta"></p>
+      <p id="project-warning" class="project-warning" hidden>Reopen this project to continue working from its saved state.</p>
+      <div class="project-controls">
+        <div class="project-field">
+          <label for="project-choice">Saved project</label>
+          <select id="project-choice"></select>
+          <button id="open-project" type="button">Open project</button>
+          <button id="list-projects" type="button">Refresh list</button>
+        </div>
+        <form id="project-create" class="project-field">
+          <label for="project-title">Project name</label>
+          <input id="project-title" type="text" maxlength="80" autocomplete="off">
+          <button id="create-project" type="submit" disabled>Create project</button>
+        </form>
+      </div>
+      <p class="project-note meta">Project documents, approvals, and previews are stored on this machine. Analyze saves the source, and Generate preview records your approvals.</p>
+      <details id="history" class="history meta" hidden>
+        <summary>Recent history</summary>
+        <ol id="history-items"></ol>
+      </details>
+    </section>
     <div class="operation">
       <p id="status" role="status" aria-atomic="true">Connecting to the workspace…</p>
       <div class="actions" role="group" aria-label="Operation controls">
@@ -278,8 +334,17 @@
     const status = byId('status');
     const candidateList = byId('requirements');
     const fileList = byId('file-list');
+    const projectChoice = byId('project-choice');
+    const projectTitle = byId('project-title');
     const approvals = new Set();
     const candidates = new Map();
+    const projects = new Map();
+    const historyLabels = {
+      project_created: 'Project created',
+      analysis_saved: 'Analysis saved',
+      approval_recorded: 'Approvals recorded',
+      preview_recorded: 'Preview saved',
+    };
     let ready = false;
     let maxCharacters = 50000;
     let documentLength = [...editor.value].length;
@@ -288,6 +353,12 @@
     let revision = null;
     let operation = null;
     let generation = null;
+    let projectsEnabled = false;
+    let currentProject = null;
+    let projectRequest = null;
+    let reopenRequired = false;
+    let savedDocument = '';
+    let savedApprovals = new Set();
     const connection = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(connection + '//' + location.host + '/stream');
 
@@ -296,8 +367,38 @@
       status.dataset.error = String(error);
     }
 
+    function hasDraft() {
+      const changedApprovals = revision && (
+        approvals.size !== savedApprovals.size ||
+        [...approvals].some(id => !savedApprovals.has(id))
+      );
+      return editor.value !== savedDocument || changedApprovals;
+    }
+
+    function updateProjectControls() {
+      if (!projectsEnabled) return;
+      const available = ready && !operation && !projectRequest;
+      const switching = projectRequest && projectRequest !== 'list_projects';
+      const selected = projectChoice.value === currentProject?.id;
+      const state = currentProject ? 'Project: ' + currentProject.title : 'Temporary workspace';
+      byId('project-current').textContent = state + (
+        hasDraft() ? ' · Unsaved changes' : currentProject ? ' · Saved locally' : ''
+      );
+      byId('project-warning').hidden = !reopenRequired;
+      byId('close-project').hidden = !currentProject;
+      byId('close-project').disabled = !available;
+      byId('open-project').textContent = selected ? 'Reopen project' : 'Open project';
+      byId('open-project').disabled = !available || !projectChoice.value;
+      byId('list-projects').disabled = !available;
+      byId('create-project').disabled = !available || !projectTitle.value.trim();
+      projectChoice.disabled = !available || !projects.size;
+      projectTitle.disabled = !available;
+      editor.readOnly = Boolean(switching);
+      byId('open-file').disabled = Boolean(switching);
+    }
+
     function updateControls() {
-      const idle = ready && !operation;
+      const idle = ready && !operation && !projectRequest && !reopenRequired;
       const allApproved = candidates.size > 0 && approvals.size === candidates.size;
       byId('character-count').textContent =
         documentLength.toLocaleString() + ' / ' + maxCharacters.toLocaleString() + ' characters';
@@ -314,6 +415,7 @@
         candidate.checkbox.disabled = !idle;
         candidate.checkbox.checked = approvals.has(candidate.checkbox.value);
       }
+      updateProjectControls();
     }
 
     function clearPreview() {
@@ -364,8 +466,18 @@
       return true;
     }
 
+    function requestProject(action, fields = {}) {
+      const switching = action !== 'list_projects';
+      if (switching && hasDraft() && !window.confirm('Switch workspaces and discard unsaved changes?')) return;
+      if (!send({ action, ...fields })) return;
+      projectRequest = action;
+      if (switching) fileSelection++;
+      updateControls();
+    }
+
     function disconnected() {
       ready = false;
+      projectRequest = null;
       byId('mode').textContent = 'Disconnected';
       if (operation?.kind === 'analysis' && operation.version === documentVersion) {
         clearAnalysis('Analysis was interrupted.');
@@ -380,6 +492,51 @@
       element.textContent = value;
       if (className) element.className = className;
       return element;
+    }
+
+    function renderProjects(preferred = projectChoice.value) {
+      projectChoice.replaceChildren(new Option(
+        projects.size ? 'Select a project' : 'No saved projects', '',
+      ));
+      for (const project of projects.values()) {
+        projectChoice.append(new Option(project.title, project.id));
+      }
+      projectChoice.value = projects.has(preferred) ? preferred : '';
+    }
+
+    function renderHistory(history) {
+      byId('history').hidden = !currentProject;
+      const entries = history.map(entry => {
+        const timestamp = new Date(entry.created_at);
+        const time = Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleString() : entry.created_at;
+        const kind = historyLabels[entry.kind] ?? entry.kind;
+        return textNode('li', kind + ' · ' + time);
+      });
+      byId('history-items').replaceChildren(...entries);
+    }
+
+    function restoreProject(message) {
+      if (projectRequest === 'create_project') projectTitle.value = '';
+      projectRequest = null;
+      currentProject = message.project;
+      reopenRequired = false;
+      documentVersion++;
+      clearAnalysis('Analyze a document to review the candidates and their source quotes.');
+      const snapshot = message.snapshot;
+      editor.value = snapshot?.document ?? '';
+      documentLength = [...editor.value].length;
+      savedDocument = editor.value;
+      savedApprovals = new Set(snapshot?.approved_ids ?? []);
+      if (snapshot) {
+        revision = snapshot.revision;
+        for (const id of savedApprovals) approvals.add(id);
+        renderCandidates(snapshot.items);
+        if (snapshot.result) renderGeneration(snapshot.result);
+      }
+      if (currentProject) projects.set(currentProject.id, currentProject);
+      renderProjects(currentProject?.id ?? '');
+      renderHistory(message.history);
+      updateStatus(currentProject ? 'Project opened.' : 'Temporary workspace ready.');
     }
 
     function traceButton(label, activate) {
@@ -497,15 +654,32 @@
       if (message.type === 'ready') {
         ready = true;
         maxCharacters = message.document_limit;
+        projectsEnabled = message.projects_enabled === true;
         byId('mode').textContent = message.mode === 'provider' ? 'Provider connected' : 'Local demo';
         byId('privacy').hidden = message.mode !== 'provider';
+        byId('projects').hidden = !projectsEnabled;
         updateStatus('Workspace ready.');
+        if (projectsEnabled) requestProject('list_projects');
+      } else if (message.type === 'projects') {
+        projectRequest = null;
+        projects.clear();
+        for (const project of message.items) projects.set(project.id, project);
+        renderProjects();
+      } else if (message.type === 'project') {
+        restoreProject(message);
       } else if (message.type === 'requirements' && operation?.kind === 'analysis') {
         const stopped = operation.stopping;
+        if (currentProject) {
+          savedDocument = operation.document;
+          savedApprovals.clear();
+          if (message.history) renderHistory(message.history);
+        }
         operation = null;
         if (stopped) {
           if (currentDocument) clearAnalysis('Analysis result discarded.');
-          updateStatus('Analysis result discarded.');
+          updateStatus(currentProject
+            ? 'Analysis delivery canceled. Reopen the project to view its saved analysis.'
+            : 'Analysis result discarded.');
         } else if (currentDocument) {
           revision = message.revision;
           renderCandidates(message.items);
@@ -515,11 +689,17 @@
         } else {
           updateStatus('Source updated. Analyze the current document to continue.');
         }
+      } else if (message.type === 'approval' && operation?.kind === 'generation' && currentProject) {
+        savedApprovals = new Set(operation.approvedIds);
+        if (message.history) renderHistory(message.history);
       } else if (message.type === 'generation' && operation?.kind === 'generation') {
         const stopped = operation.stopping;
+        if (currentProject && message.history) renderHistory(message.history);
         operation = null;
         if (stopped) {
-          updateStatus('Preview discarded.');
+          updateStatus(currentProject
+            ? 'Preview delivery canceled. Reopen the project to view its saved preview.'
+            : 'Preview discarded.');
         } else if (currentDocument && message.revision === revision) {
           renderGeneration(message.result);
           updateStatus('Preview ready for review.');
@@ -537,7 +717,15 @@
           if (currentDocument && !operation.stopping) updateStatus(message.message);
         }
       } else if (message.type === 'error') {
-        const terminal = operation && (operation.kind === message.operation || !operation.acknowledged);
+        const projectError = ['project_conflict', 'project_not_found', 'project_unavailable'].includes(message.code);
+        if (projectError && currentProject && (
+          !projectRequest || projectRequest === 'open_project' && projectChoice.value === currentProject.id
+        )) {
+          reopenRequired = true;
+          if (projects.has(currentProject.id)) projectChoice.value = currentProject.id;
+        }
+        projectRequest = null;
+        const terminal = operation && (operation.kind === message.operation || !operation.acknowledged || projectError);
         if (terminal) {
           if (operation.kind === 'analysis' && currentDocument) clearAnalysis('Analysis failed. Try again.');
           operation = null;
@@ -552,6 +740,19 @@
     };
     socket.onerror = disconnected;
     socket.onclose = disconnected;
+
+    projectChoice.addEventListener('change', updateControls);
+    projectTitle.addEventListener('input', updateControls);
+    byId('list-projects').addEventListener('click', () => requestProject('list_projects'));
+    byId('open-project').addEventListener('click', () => {
+      requestProject('open_project', { project_id: projectChoice.value });
+    });
+    byId('close-project').addEventListener('click', () => requestProject('close_project'));
+    byId('project-create').addEventListener('submit', event => {
+      event.preventDefault();
+      const title = projectTitle.value.trim();
+      if (title && !byId('create-project').disabled) requestProject('create_project', { title });
+    });
 
     editor.addEventListener('input', sourceEdited);
     byId('open-file').addEventListener('click', () => fileInput.click());
@@ -583,8 +784,9 @@
     });
 
     byId('analyze').addEventListener('click', () => {
-      if (!send({ action: 'analyze', document: editor.value })) return;
-      operation = { kind: 'analysis', version: documentVersion, acknowledged: false, paused: false, stopping: false };
+      const document = editor.value;
+      if (!send({ action: 'analyze', document })) return;
+      operation = { kind: 'analysis', document, version: documentVersion, acknowledged: false, paused: false, stopping: false };
       clearAnalysis('Analyzing document…');
       updateStatus('Analyzing document…');
       updateControls();
@@ -601,8 +803,9 @@
     });
 
     byId('generate').addEventListener('click', () => {
-      if (!send({ action: 'start', revision, requirement_ids: [...approvals] })) return;
-      operation = { kind: 'generation', version: documentVersion, acknowledged: false, paused: false, stopping: false };
+      const approvedIds = [...approvals];
+      if (!send({ action: 'start', revision, requirement_ids: approvedIds })) return;
+      operation = { kind: 'generation', approvedIds, version: documentVersion, acknowledged: false, paused: false, stopping: false };
       clearPreview();
       updateStatus('Generating preview…');
       updateControls();

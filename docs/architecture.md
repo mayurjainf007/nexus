@@ -2,33 +2,33 @@
 
 Nexus turns source requirements into reviewable engineering artifacts. The main workflow is **analyze → review requirements → generate a project preview → inspect files and coverage**. Requirements, approval, artifacts, and validation evidence have separate lifecycles. The review surface centers on those objects and their relationships.
 
-## Baseline and first increment
+## Workbench and storage
 
-The starter included a FastAPI server, a browser page, line-based extraction, a single-file token stream, and two extraction tests. Requirements took ordinal IDs and began generation immediately. The starter branch is the implementation base while the default branch contains the initial README.
-
-The first increment uses a local FastAPI process with a static browser UI. A WebSocket session owns the active analysis and generation state. Analysis proposes candidates with source locations. The user selects the requirements to send to generation. Generation returns an inert, validated multi-file preview with requirement references. This flow needs no database, agent coordinator, workspace checkout, or execution worker. Session state ends when the connection closes.
+A local FastAPI process serves the browser UI and controls the lifecycle of analysis and generation. The default in-memory workflow runs per WebSocket connection. With `NEXUS_DB_PATH` configured, SQLite also stores committed project revisions, approvals, successful previews, and audit events. The browser can reopen those records after disconnecting.
 
 | Boundary | Responsibilities |
 | --- | --- |
-| Browser | Text and Markdown ingestion, candidate review, approval selection, pause/resume/stop controls, preview and coverage display |
-| Session controller | Message validation, analysis revision, approval resolution, task lifecycle, error reporting, and delivery of current results |
+| Browser | Text and Markdown ingestion, project selection, candidate review, approval selection, pause/resume/stop controls, preview and coverage display |
+| Session controller | Message validation, analysis revision, approval resolution, optimistic concurrency, task lifecycle, error reporting, and delivery of current results |
 | Requirements | Semantic extraction through a configured provider, deterministic rules offline, source provenance, canonicalization, and stable content identifiers |
 | Generation | Bounded multi-file output, path and reference validation, coverage metadata, and an illustrative offline preview |
 | Model provider | Proposes candidates and files through structured responses. The application assigns identity, resolves approvals, and validates all output. |
+| Project store | Opt-in SQLite storage for immutable analysis revisions, approvals, previews, and activity. Transactions enforce the expected project state and preserve artifact lineage. |
 
 ## Domain and state
 
-- **Document and analysis revision.** A document is the submitted text. An analysis revision identifies the current session snapshot and guards decisions against stale or superseded input.
+- **Project, document, and analysis revision.** A project has an ordered history of snapshots. Each analysis revision records the submitted source and its candidates and guards decisions against stale or superseded input.
 - **Requirement and source span.** A candidate has an ID, normalized statement, kind, and provenance in the submitted text. IDs derive from canonical content independently of source position. Reordering and formatting changes that preserve canonical content preserve its ID. Changed canonical content can produce a new ID. Exact policies and limitations are in [ADR 0001](adr/0001-revision-bound-in-memory-previews.md).
-- **Approval.** The user selects requirement IDs from one revision. The server resolves those IDs to the analyzed candidates before sending any work to generation.
+- **Approval.** The user selects requirement IDs from one revision. The server resolves those IDs to the analyzed candidates and records the explicit generation request before sending work to generation.
 - **Project preview.** A result contains proposed paths and contents, their declared requirement links, and uncovered requirements. Traceability reports an association asserted by the generator. Independent validation would establish behavioral evidence against an approved requirement.
 - **Generation state.** One active operation owns its result. Pausing controls delivery, and stopping cancels local work. A canceled or superseded operation cannot publish a new preview. The provider controls remote processing and billing.
+- **Activity and lineage.** A project records its analysis, approval, and preview events alongside the committed records. Unchanged IDs link requirements across revisions. Approval remains bound to its original revision. See [ADR 0002](adr/0002-durable-local-projects.md).
 
 ## Evolution
 
-Persist immutable document versions, approvals, and run events when projects need to survive reconnection. Use relational constraints for requirement revisions and artifact lineage. Add graph projections when impact queries need to traverse requirement, file, test, and decision links. Design persistent IDs and edited-requirement lineage before introducing graph infrastructure.
+Extend requirement lineage with explicit edit, split, and merge decisions. Add graph projections when impact queries need to traverse requirement, file, test, and decision links. Keep durable record relations as the source of those projections.
 
-Add optimistic revision checks for atomic workspace patches. Schedule generation and validation as dependency-ordered jobs tied to immutable inputs. Publish results through a revision check at the artifact store. Run validation in a separate isolation boundary and attach its evidence by exact artifact and evaluator version. Link architecture branches to shared requirement snapshots so review can compare decisions, coverage, and evidence.
+Extend optimistic revision checks to reviewed patches against a managed Git base. Schedule generation and validation as dependency-ordered jobs tied to immutable inputs. Run validation in a separate isolation boundary and attach its evidence by exact artifact and evaluator version. Link architecture branches to shared requirement snapshots so review can compare decisions, coverage, and evidence.
 
 ## Engineering ownership
 
